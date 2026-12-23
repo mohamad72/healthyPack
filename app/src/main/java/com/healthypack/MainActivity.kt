@@ -83,9 +83,9 @@ class MainActivity:Activity(){
     }
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
-        window.insetsController?.setSystemBarsAppearance(24,24)
         state?.let{day=LocalDate.parse(it.getString("day"));nutrition=it.getBoolean("tab");metric=it.getInt("metric")}
         render()
+        window.insetsController?.setSystemBarsAppearance(24,24)
     }
     override fun onSaveInstanceState(out:Bundle){
         super.onSaveInstanceState(out)

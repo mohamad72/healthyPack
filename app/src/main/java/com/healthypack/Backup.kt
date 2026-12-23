@@ -48,11 +48,7 @@ data class Snapshot(
                 key to counts.getInt(key).also{require(it>=0)}
             }
             val custom=strings("custom").toSet()
-            custom.forEach{line->
-                require('|' in line)
-                val values=line.substringAfter('|').split(',')
-                require(values.size==5 && values.all{number(it)!=null})
-            }
+            custom.forEach{readCustomFood(it)}
             val catalog=root.getString("catalog")
             if(catalog.isNotEmpty())parseCatalog(catalog)
             return Snapshot(meals,raw,goals,steps,custom,catalog)

@@ -2,6 +2,8 @@
   "items": [
     {
       "name": "ساندویچ مرغ با نان سبوس‌دار",
+      "quantity": 250,
+      "unit": "گرم",
       "calories": 420,
       "protein": 24,
       "carbs": 45,

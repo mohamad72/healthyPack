@@ -833,7 +833,7 @@ class MainActivity:Activity(){
         }.start()
     }
     fun customFoods()=prefs.getStringSet("custom",emptySet()).orEmpty().map{line->
-        Food(line.substringBefore('|'),line.substringAfter('|').split(',').map(String::toDouble))
+        readCustomFood(line)
     }
     private fun validPortion(n:Double,bulk:Boolean)=if(bulk)n in 1.0..400.0 else n in 0.1..10.0
 
@@ -891,24 +891,33 @@ class MainActivity:Activity(){
             if(input.text.isBlank())return
             val meals=runCatching{parseMealText(input.text.toString())}.getOrNull()
             if(meals==null){
-                preview.put(label("قالب، نام غذا و هر پنج مقدار عددی را بررسی کنید.",14,Color.RED),h=42)
+                preview.put(label("نام، مقدار، واحد و پنج شاخص غذایی را بررسی کنید.",14,Color.RED),h=42)
                 return
             }
             preview.put(label(date(day),14,gray),h=32)
-            meals.forEach{food->
+            val additions=newFoods(meals,imported+(customFoods()+foods).map{CatalogItem(emptyList(),listOf(it))})
+            if(additions.isNotEmpty())preview.put(label(fmt(additions.size)+" غذای جدید به فهرست اضافه می‌شود",13,colors[4]),h=30)
+            meals.forEach{meal->
                 val row=preview.put(panel(true))
-                row.put(label(food.name,15,center=false),0,40)
-                row.put(label(fmt(food.portion(1.0)[0])+" کالری",14,orange),100,40)
+                row.put(label(meal.food.name,15,center=false),0,40)
+                row.put(label(fmt(meal.quantity)+" "+meal.food.unit,13,gray),85,40)
+                row.put(label(fmt(meal.totals[0])+" کالری",14,orange),100,40)
             }
             val totals=preview.put(panel(c=light,p=10),gap=6)
             for(i in 0..4){
                 val row=totals.put(panel(true))
                 row.put(label(names[i],14,center=false),0,30)
-                row.put(label(fmt(meals.sumOf{it.values[i]/100})+if(i==0)" کالری" else " گرم",15,colors[i]),0,30)
+                row.put(label(fmt(meals.sumOf{it.totals[i]})+if(i==0)" کالری" else " گرم",15,colors[i]),0,30)
             }
             preview.put(action("ثبت "+fmt(meals.size)+" غذا"){
                 val time=LocalTime.now().toString().take(5)
-                runCatching{db.saveAll(meals.map{Entry(0,day,time,it,1.0,false)})}
+                runCatching{
+                    db.saveAll(meals.map{Entry(0,day,time,it.food,it.quantity,false)})
+                    if(additions.isNotEmpty()){
+                        val existing=prefs.getStringSet("custom",emptySet()).orEmpty()
+                        prefs.edit().putStringSet("custom",existing+additions.map{it.customRecord()}).apply()
+                    }
+                }
                     .onSuccess{dialog.dismiss();afterSave();message("غذاها ثبت شدند")}
                     .onFailure{message("ثبت انجام نشد")}
             },h=50,gap=10)
@@ -922,9 +931,10 @@ class MainActivity:Activity(){
         val options=put(panel(true))
         val review=options.put(label("انتخاب‌ها",14,colors[1]),0,44)
         options.put(label("＋ غذای جدید",14,orange),0,44).setOnClickListener{custom()}
+        var reloadList:()->Unit={}
         options.put(label("متن JSON",14,colors[1]),0,44).setOnClickListener{
             mealText{
-                if(pending.isEmpty())dialog.dismiss()
+                if(pending.isEmpty())dialog.dismiss() else reloadList()
                 render()
             }
         }
@@ -1033,6 +1043,7 @@ class MainActivity:Activity(){
             refresh()
             if(reviewing)review.text="همه غذاها"
         }
+        reloadList={refresh()}
         query.watch{reviewing=false;refresh()};refresh()
     }
     fun custom()=sheet("غذای جدید"){dialog->

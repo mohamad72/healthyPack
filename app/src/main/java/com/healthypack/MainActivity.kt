@@ -162,7 +162,7 @@ class MainActivity:Activity(){
                 }
             },48,48,8)
         }
-        head.put(icon("gear",ink,24).apply{background=shape(white).apply{setStroke(dp(1),tint(gray,32))};contentDescription="تنظیمات";setOnClickListener{settings()}},48,48)
+        head.put(icon("gear",ink,24).apply{background=shape(white).apply{setStroke(dp(1),tint(gray,32))};contentDescription="تنظیمات";setOnClickListener{settings()}},48,48,12)
         val records=db.entries(days)
         val today=records.filter{it.day==day}
         val sums=List(5){i->today.sumOf{it.totals[i]}}
@@ -697,38 +697,115 @@ class MainActivity:Activity(){
         Food(line.substringBefore('|'),line.substringAfter('|').split(',').map(String::toDouble))
     }
     fun search()=sheet("ثبت غذا"){dialog->
+        val pending=linkedMapOf<CatalogItem,Entry>()
         val query=field("جست‌وجوی غذا",numeric=false)
-        put(label("＋ تعریف غذای جدید",15,orange),h=50).setOnClickListener{dialog.dismiss();custom()}
-        val list=put(panel())
-        val catalog=imported+(customFoods()+foods).map{CatalogItem(emptyList(),listOf(it))}
+        val options=put(panel(true))
+        val review=options.put(label("انتخاب‌ها",14,colors[1]),0,44)
+        options.put(label("＋ غذای جدید",14,orange),0,44).setOnClickListener{custom()}
+        val save=put(action("ثبت گروهی"){ },h=48)
+        val viewport=put(ScrollView(this@MainActivity),h=minOf(390,resources.configuration.screenHeightDp/2),gap=8)
+        val list=panel()
+        viewport.addView(list)
+        var reviewing=false
+        fun summary(){
+            save.isEnabled=pending.isNotEmpty() && pending.values.all{it.qty>0}
+            save.alpha=if(save.isEnabled)1f else 0.55f
+            save.text=if(pending.isEmpty())"برای انتخاب غذا روی ＋ بزنید" else
+                "ثبت "+fmt(pending.size)+" غذا   ·   "+fmt(pending.values.sumOf{it.totals[0]})+" کالری"
+            review.text=if(reviewing)"همه غذاها" else "انتخاب‌ها ("+fmt(pending.size)+")"
+        }
+        save.setOnClickListener{
+            val time=LocalTime.now().toString().take(5)
+            runCatching{db.saveAll(pending.values.map{it.copy(time=time)})}
+                .onSuccess{dialog.dismiss();render();message(fmt(pending.size)+" غذا ثبت شد")}
+                .onFailure{message("ثبت انجام نشد. دوباره تلاش کنید")}
+        }
+        summary()
+        fun catalog()=imported+(customFoods()+foods).map{CatalogItem(emptyList(),listOf(it))}
         fun key(s:String)=s.replace('ي','ی').replace('ك','ک').replace(" ","").replace("‌","")
         fun refresh(){
+            viewport.scrollTo(0,0)
             list.removeAllViews()
             val term=key(query.text.toString())
-            val matches=catalog.filter{item->(item.aliases+item.options.first().name).any{key(it).contains(term)}}
+            val matches=if(reviewing)pending.keys.toList() else catalog().filter{item->(item.aliases+item.options.first().name).any{key(it).contains(term)}}
             fun page(start:Int){
             matches.drop(start).take(30).forEach{item->
                 val food=item.options.first()
-                val row=list.put(panel(true),h=51)
+                val box=list.put(panel(),gap=4)
+                val row=box.put(panel(true),h=50)
                 row.put(label(food.name,15,center=false),0)
-                row.put(label(if(food.baseUnit=="گرم")fmt(food.values.first())+" کالری در ۱۰۰ گرم" else fmt(food.values.first()/100)+" کالری در هر "+food.baseUnit,12,gray),0)
+                val amount=row.put(label("",13,gray),0)
+                val toggle=row.put(label("",22,orange),48,48)
+                val tools=box.put(panel(true,light,4))
+                val plus=tools.put(label("+",22,orange),42,48)
+                val input=tools.field("مقدار")
+                input.layoutParams=LinearLayout.LayoutParams(0,dp(48),1f)
+                input.gravity=Gravity.CENTER
+                val minus=tools.put(label("−",22,orange),42,48)
+                val unit=tools.put(label("",13,colors[1]),0,48)
+                val choices=item.options.map{it to false}+
+                    (if(food.baseUnit!=food.unit)listOf(food to true) else emptyList())
+                fun initial(f:Food,serving:Boolean)=Entry(0,day,"00:00",f,
+                    if(!serving && (f.baseUnit=="گرم" || f.baseUnit.startsWith("میلی")))100.0 else 1.0,serving)
+                fun draw(){
+                    val e=pending[item]
+                    tools.visibility=if(e==null)View.GONE else View.VISIBLE
+                    toggle.text=if(e==null)"＋" else "×"
+                    val sample=e?:initial(food,false)
+                    amount.text=if(e==null)fmt(sample.qty)+" "+sample.unit else fmt(e.totals[0])+" کالری"
+                    unit.text=sample.unit+if(choices.size>1)" ▾" else ""
+                    input.setText(sample.qty.toString().removeSuffix(".0"))
+                    summary()
+                }
+                toggle.setOnClickListener{
+                    if(pending.remove(item)==null)pending[item]=initial(food,false)
+                    draw()
+                }
                 row.setOnClickListener{
+                    if(pending.isNotEmpty()){toggle.performClick();return@setOnClickListener}
                     dialog.dismiss()
-                    fun select(f:Food){
-                        edit(Entry(0,day,LocalTime.now().toString().take(5),f,if(f.baseUnit=="گرم" || f.baseUnit.startsWith("میلی"))100.0 else 1.0,false))
-                    }
+                    fun select(f:Food)=edit(initial(f,false).copy(time=LocalTime.now().toString().take(5)))
                     if(item.options.size==1)select(food)
                     else sheet("واحد مصرف"){picker->
                         item.options.forEach{f->put(label(f.unit,16,colors[1]),h=52).setOnClickListener{picker.dismiss();select(f)}}
                     }
                 }
+                unit.setOnClickListener{
+                    val e=pending[item]?:return@setOnClickListener
+                    if(choices.size>1){
+                        val next=choices[(choices.indexOf(e.food to e.serving)+1)%choices.size]
+                        pending[item]=initial(next.first,next.second)
+                        draw()
+                    }
+                }
+                fun bulk()=pending[item]?.unit?.let{it=="گرم" || it.startsWith("میلی")}==true
+                fun change(delta:Int){
+                    val n=((input.value()?:0.0)+delta).coerceIn(if(bulk())1.0 else 0.1,if(bulk())400.0 else 10.0)
+                    input.setText(java.math.BigDecimal.valueOf(n).stripTrailingZeros().toPlainString())
+                }
+                plus.setOnClickListener{change(1)}
+                minus.setOnClickListener{change(-1)}
+                input.watch{
+                    val e=pending[item]?:return@watch
+                    val n=input.value()?:0.0
+                    val valid=if(bulk())n in 1.0..400.0 else n in 0.1..10.0
+                    pending[item]=e.copy(qty=if(valid)n else 0.0)
+                    amount.text=if(valid)fmt(pending.getValue(item).totals[0])+" کالری" else "مقدار نامعتبر"
+                    summary()
+                }
+                draw()
             }
             if(start+30<matches.size)list.put(label("نمایش بیشتر",15,orange),h=52).setOnClickListener{list.removeView(it);page(start+30)}
             }
             page(0)
             if(list.childCount==0)list.put(label("غذایی پیدا نشد",14,gray),h=48)
         }
-        query.watch{refresh()};refresh()
+        review.setOnClickListener{
+            reviewing=!reviewing
+            refresh()
+            if(reviewing)review.text="همه غذاها"
+        }
+        query.watch{reviewing=false;refresh()};refresh()
     }
     fun custom()=sheet("غذای جدید"){dialog->
         val name=field("نام غذا",numeric=false)

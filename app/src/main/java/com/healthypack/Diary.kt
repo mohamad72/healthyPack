@@ -17,6 +17,14 @@ class Diary(context:Context):SQLiteOpenHelper(context,"diary.db",null,2){
     override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
         if(old<2) db.execSQL("ALTER TABLE meals ADD COLUMN baseUnit TEXT DEFAULT 'گرم'")
     }
+    fun saveAll(items:Collection<Entry>){
+        val sql=writableDatabase
+        sql.beginTransaction()
+        try{
+            items.forEach(::save)
+            sql.setTransactionSuccessful()
+        }finally{sql.endTransaction()}
+    }
     fun save(e:Entry){
         writableDatabase.insertWithOnConflict("meals",null,ContentValues().apply{
             if(e.id>0) put("id",e.id)
@@ -41,7 +49,7 @@ class Diary(context:Context):SQLiteOpenHelper(context,"diary.db",null,2){
         try{
             var count=0
             lines.filter{it.isNotBlank()}.forEachIndexed { i,line ->
-                if(i==0) require(line.contains("\"Weight\",\"Body Fat(%)\""))
+                if(i==0) require(isScaleHeader(line))
                 else {
                     val m=scale(line)
                     db.execSQL("INSERT OR REPLACE INTO measurements VALUES(?,?,?)",arrayOf(line.substringBefore(','),m.day.toString(),line))

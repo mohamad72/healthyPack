@@ -35,3 +35,10 @@ fun scale(line:String):Measurement {
     return Measurement(date.toLocalDate(),cells[1].removeSuffix("kg").toDouble(),cells[2].removeSuffix("%").toDouble())
         .also { require(it.kg in 1.0..700.0 && it.fat in 0.0..100.0) }
 }
+
+fun isScaleHeader(line:String):Boolean {
+    val columns=line.removePrefix("\uFEFF").split(',').map{cell->
+        cell.lowercase().filterNot{it.isWhitespace() || it=='"'}
+    }
+    return columns.take(3)==listOf("date","weight","bodyfat(%)")
+}

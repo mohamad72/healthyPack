@@ -1,6 +1,9 @@
 package com.healthypack
 
 import android.app.*
+import android.health.connect.*
+import android.health.connect.datatypes.StepsRecord
+import android.os.OutcomeReceiver
 import android.content.*
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
@@ -110,8 +113,30 @@ class MainActivity:Activity(){
         super.onSaveInstanceState(out)
         out.putString("day",day.toString());out.putBoolean("tab",nutrition);out.putInt("metric",metric)
     }
+    private val readSteps="android.permission.health.READ_STEPS"
+    private fun canReadSteps()=checkSelfPermission(readSteps)==android.content.pm.PackageManager.PERMISSION_GRANTED
+    private var updateSteps:()->Unit={}
+    override fun onResume(){
+        super.onResume()
+        updateSteps()
+    }
+    private fun connectSteps(manual:Int){
+        val options=if(canReadSteps()) "تازه‌سازی قدم‌ها" else "اتصال به Health Connect"
+        AlertDialog.Builder(this).setTitle("قدم‌های روز")
+            .setMessage("مجموع قدم‌های روز از Health Connect خوانده می‌شود. برنامهٔ سلامتی گوشی باید قدم‌ها را آنجا ذخیره کند. اگر داده‌ای نبود، عدد دستی نمایش داده می‌شود.")
+            .setPositiveButton(options){_,_->
+                if(canReadSteps())updateSteps() else requestPermissions(arrayOf(readSteps),91)
+            }.setNegativeButton("ثبت دستی"){_,_->stepDialog(manual)}.show()
+    }
+    override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray){
+        super.onRequestPermissionsResult(code,permissions,results)
+        if(code==91){
+            if(canReadSteps())updateSteps() else message("دسترسی خواندن قدم‌ها داده نشد")
+        }
+    }
     fun choose(d:LocalDate){day=d;render()}
     fun render(){
+        updateSteps={}
         val root=panel(c=Color.rgb(251,252,254))
         root.setOnApplyWindowInsetsListener{v,i->
             val safe=i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
@@ -213,11 +238,41 @@ class MainActivity:Activity(){
         }
         val activity=put(panel(true),gap=12)
         val steps=activity.put(panel(c=Color.rgb(234,250,242),p=10),0)
-        val count=prefs.getInt("steps$day",-1)
-        steps.put(label("قدم‌ها   👟",16),h=29)
-        steps.put(label(if(count<0)"＋ ثبت قدم" else fmt(count)+" از "+fmt(g[5])+"  ·  "+fmt(count*100/g[5])+"٪",14,colors[5]),h=30)
-        steps.put(bar(colors[5],count/g[5]),h=7,gap=6)
-        steps.setOnClickListener{stepDialog(count)}
+        val selected=day
+        val manual=prefs.getInt("steps$selected",-1)
+        val heading=steps.put(label("قدم‌ها   👟",16),h=29)
+        val total=steps.put(label("",14,colors[5]),h=30)
+        val progress=steps.put(bar(colors[5],0.0),h=7,gap=6)
+        fun showCount(auto:Long?,status:String){
+            val n=auto?:manual.toLong()
+            heading.text=if(auto!=null)"قدم‌ها · خودکار" else if(manual>=0)"قدم‌ها · دستی" else "قدم‌ها   👟"
+            total.text=if(n<0)status else fmt(n)+" از "+fmt(g[5])+"  ·  "+fmt(n*100.0/g[5])+"٪"
+            progress.background=bar(colors[5],n/g[5]).background
+        }
+        steps.setOnClickListener{connectSteps(manual)}
+        var generation=0
+        updateSteps=refresh@{
+            val token=++generation
+            if(!canReadSteps()){showCount(null,"اتصال قدم‌شمار");return@refresh}
+            val manager=getSystemService(HealthConnectManager::class.java)
+            if(manager==null){showCount(null,"سرویس در دسترس نیست");return@refresh}
+            val zone=ZoneId.systemDefault()
+            val range=TimeInstantRangeFilter.Builder().setStartTime(selected.atStartOfDay(zone).toInstant())
+                .setEndTime(selected.plusDays(1).atStartOfDay(zone).toInstant()).build()
+            val type=StepsRecord.STEPS_COUNT_TOTAL
+            val request=AggregateRecordsRequest.Builder<Long>(range).addAggregationType(type).build()
+            try{
+                manager.aggregate(request,mainExecutor,object:OutcomeReceiver<AggregateRecordsResponse<Long>,HealthConnectException>{
+                    override fun onResult(result:AggregateRecordsResponse<Long>){
+                        if(token==generation && canReadSteps())showCount(result.get(type),"داده‌ای ثبت نشده")
+                    }
+                    override fun onError(error:HealthConnectException){
+                        if(token==generation)showCount(null,"خطا در خواندن قدم‌ها")
+                    }
+                })
+            }catch(e:RuntimeException){showCount(null,"خطا در اتصال")}
+        }
+        updateSteps()
         val workout=activity.put(panel(c=Color.rgb(235,245,255),p=10),0,gap=10)
         workout.put(label("تمرین   🏋️",16),h=31)
         workout.put(label("بدون برنامه",14,gray),h=41)
@@ -515,5 +570,18 @@ class MainActivity:Activity(){
                     dialog.dismiss();render()
                 }.show()
         }
+    }
+}
+
+
+class StepPrivacy:Activity(){
+    override fun onCreate(state:Bundle?){
+        super.onCreate(state)
+        setContentView(TextView(this).apply{
+            text="حریم خصوصی قدم‌ها\n\nبرنامه با اجازهٔ شما مجموع قدم‌های روز انتخاب‌شده را از Health Connect برای نمایش در داشبورد می‌خواند. این داده به سرور ارسال نمی‌شود. دسترسی را می‌توانید در تنظیمات Health Connect لغو کنید."
+            textSize=18f
+            gravity=Gravity.CENTER
+            setPadding(48,80,48,80)
+        })
     }
 }

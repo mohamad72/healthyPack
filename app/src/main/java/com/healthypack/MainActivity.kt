@@ -190,9 +190,8 @@ class MainActivity:Activity(){
             val cell=row.put(panel(),0,gap=if(i==0)0 else 4)
             val box=cell.put(panel(c=if(active)orange else light,p=3,r=14))
             val c=if(active)white else ink
-            box.put(label(date(d,"EEEE"),12,c),h=21)
+            box.put(label(date(d,"EEEE"),10,c),h=21)
             box.put(label(date(d,"d"),18,c),h=27)
-            cell.put(label(if(active)"━━" else "",10,orange),h=10)
             cell.setOnClickListener{choose(d)}
         }
     }
@@ -207,85 +206,168 @@ class MainActivity:Activity(){
         val header=chart.put(panel(true))
         val period=header.put(label("",14,center=false),0,40)
         val now=header.put(label("امروز",13,orange),55,40)
-        val dates=List(10){reportEnd.minusDays(9L-it)}
-        period.text=date(dates.first(),"d MMMM")+" تا "+date(dates.last(),"d MMMM yyyy")
-        now.setOnClickListener{reportEnd=LocalDate.now();render()}
-        val entries=db.entries(dates).groupBy{it.day}
-        val scales=db.scaleRows(dates.first(),dates.last())
-        val values=Array(19){arrayOfNulls<Double>(10)}
-        dates.forEachIndexed{j,d->
-            val row=scales[d]?.split(',')
-            for(i in 0..12)values[i][j]=row?.getOrNull(i+1)?.filter{it.isDigit() || it=='.' || it=='-'}?.toDoubleOrNull()
-            values[13][j]=prefs.getInt("steps$d",-1).takeIf{it>=0}?.toDouble()
-            for(i in 0..4)values[14+i][j]=entries[d]?.sumOf{it.totals[i]}
-        }
-        var focus=9
+        val today=LocalDate.now()
+        val data=mutableMapOf<LocalDate,Array<Double?>>()
+        val labels=mutableMapOf<LocalDate,String>()
+        val fetchedSteps=mutableSetOf<LocalDate>()
+        var focus=reportEnd
+        var refreshSteps:()->Unit={}
         val details=put(card(),gap=10)
         fun showValues(){
             details.removeAllViews()
-            details.put(label(date(dates[focus]),15,center=false),h=32)
+            details.put(label(date(focus),15,center=false),h=32)
             selectedLines.forEach{i->
                 val row=details.put(panel(true))
                 row.put(label(trendNames[i],14,lineColors[i],center=false),0,35)
-                row.put(label(values[i][focus]?.let{fmt(it)}?:"—",16,lineColors[i]),90,35)
+                row.put(label(data[focus]?.get(i)?.let{fmt(it)}?:"—",16,lineColors[i]),90,35)
             }
         }
         val display=chart.put(object:View(this@MainActivity){
-            var start=0f
-            override fun onTouchEvent(event:MotionEvent):Boolean{
-                when(event.actionMasked){
-                    MotionEvent.ACTION_DOWN->start=event.x
-                    MotionEvent.ACTION_UP->{
-                        val dx=event.x-start
-                        if(abs(dx)>dp(24)){
-                            val shift=(dx*10/width).roundToInt().let{if(it==0)dx.sign.toInt() else it}
-                            reportEnd=minOf(LocalDate.now(),reportEnd.minusDays(shift.toLong()))
-                            render()
-                        }else{
-                            focus=(event.x*10/width).toInt().coerceIn(0,9)
-                            showValues();invalidate();performClick()
+            private val fling=OverScroller(context)
+            private val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{
+                textSize=dp(11).toFloat();typeface=font;textAlign=Paint.Align.CENTER
+            }
+            private var offset=0f
+            private val stride get()=width/10f
+            private val limit get()=stride*36525
+            private var loading=false
+            private val settled=Runnable{
+                if(focus !in reportEnd.minusDays(9)..reportEnd)focus=reportEnd
+                showValues()
+                refreshSteps()
+                invalidate()
+            }
+            private fun preload(){
+                if(loading || (data.containsKey(reportEnd.minusDays(20)) &&
+                    data.containsKey(minOf(today,reportEnd.plusDays(10)))))return
+                val end=minOf(today,reportEnd.plusDays(30))
+                val dates=List(91){end.minusDays(it.toLong())}
+                loading=true
+                Thread{
+                    val entries=db.entries(dates.asReversed()).groupBy{it.day}
+                    val scales=db.scaleRows(dates.last(),end)
+                    val chunk=dates.associateWith{d->
+                        val row=scales[d]?.split(',')
+                        val v=arrayOfNulls<Double>(19)
+                        for(i in 0..12)v[i]=row?.getOrNull(i+1)?.filter{it.isDigit() || it=='.' || it=='-'}?.toDoubleOrNull()
+                        v[13]=prefs.getInt("steps$d",-1).takeIf{it>=0}?.toDouble()
+                        for(i in 0..4)v[14+i]=entries[d]?.sumOf{it.totals[i]}
+                        v
+                    }
+                    post{
+                        loading=false
+                        if(isAttachedToWindow){
+                            chunk.forEach{(d,v)->data[d]?.get(13)?.let{v[13]=it};data[d]=v}
+                            preload()
+                            invalidate()
+                            if(fling.isFinished)showValues()
                         }
                     }
+                }.start()
+            }
+            private fun moveTo(pixels:Float,force:Boolean=false){
+                offset=pixels.coerceIn(0f,limit)
+                val end=today.minusDays((offset/stride).roundToInt().toLong())
+                if(end!=reportEnd || force){
+                    reportEnd=end
+                    period.text=date(end.minusDays(9),"d MMMM")+" تا "+date(end,"d MMMM yyyy")
+                    preload()
                 }
+                removeCallbacks(settled)
+                postDelayed(settled,150)
+                invalidate()
+            }
+            override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){
+                if(w>0)moveTo((today.toEpochDay()-reportEnd.toEpochDay())*stride,true)
+            }
+            fun returnToday(){
+                fling.forceFinished(true)
+                focus=today
+                fling.startScroll(offset.roundToInt(),0,-offset.roundToInt(),0,350)
+                postInvalidateOnAnimation()
+            }
+            private val gestures=GestureDetector(context,object:GestureDetector.SimpleOnGestureListener(){
+                override fun onDown(e:MotionEvent):Boolean{
+                    fling.forceFinished(true)
+                    return true
+                }
+                override fun onScroll(e1:MotionEvent?,e2:MotionEvent,dx:Float,dy:Float):Boolean{
+                    parent.requestDisallowInterceptTouchEvent(true)
+                    moveTo(offset-dx)
+                    return true
+                }
+                override fun onFling(e1:MotionEvent?,e2:MotionEvent,vx:Float,vy:Float):Boolean{
+                    fling.fling(offset.roundToInt(),0,vx.roundToInt(),0,0,limit.roundToInt(),0,0)
+                    postInvalidateOnAnimation()
+                    return true
+                }
+                override fun onSingleTapUp(e:MotionEvent):Boolean{
+                    focus=today.minusDays(floor((offset+width-e.x)/stride).toLong().coerceAtLeast(0))
+                    showValues();invalidate();performClick()
+                    return true
+                }
+            }).apply{setIsLongpressEnabled(false)}
+            override fun onTouchEvent(event:MotionEvent):Boolean{
+                gestures.onTouchEvent(event)
                 return true
+            }
+            override fun computeScroll(){
+                if(fling.computeScrollOffset()){
+                    moveTo(fling.currX.toFloat())
+                    postInvalidateOnAnimation()
+                }
+            }
+            override fun onDetachedFromWindow(){
+                removeCallbacks(settled)
+                fling.forceFinished(true)
+                super.onDetachedFromWindow()
             }
             override fun performClick():Boolean{super.performClick();return true}
             override fun onDraw(canvas:Canvas){
-                val p=Paint(Paint.ANTI_ALIAS_FLAG).apply{textSize=dp(11).toFloat();typeface=font;textAlign=Paint.Align.CENTER}
+                val p=paint
                 val top=dp(22).toFloat()
                 val bottom=height-dp(34).toFloat()
-                fun x(j:Int)=width*(j+0.5f)/10
-                p.color=tint(gray,32)
+                val daysBack=offset/stride
+                val base=floor(daysBack).toInt()
+                val dates=List(13){today.minusDays(base+11L-it)}
+                fun x(j:Int)=stride*(j-1.5f+daysBack-base)
+                p.color=tint(gray,32);p.strokeWidth=1f
                 for(k in 0..4){val y=top+(bottom-top)*k/4;canvas.drawLine(0f,y,width.toFloat(),y,p)}
-                p.color=tint(orange,25)
-                canvas.drawRoundRect(x(focus)-width/22f,0f,x(focus)+width/22f,height.toFloat(),15f,15f,p)
                 dates.forEachIndexed{j,d->
-                    p.color=if(j==focus)orange else gray
-                    canvas.drawText(date(d,"d"),x(j),height-dp(10).toFloat(),p)
+                    if(d>today)return@forEachIndexed
+                    if(d==focus){
+                        p.color=tint(orange,25)
+                        canvas.drawRoundRect(x(j)-stride*.45f,0f,x(j)+stride*.45f,height.toFloat(),15f,15f,p)
+                    }
+                    p.color=if(d==focus)orange else gray
+                    canvas.drawText(labels.getOrPut(d){date(d,"d")},x(j),height-dp(10).toFloat(),p)
                 }
-                if(selectedLines.none{i->values[i].any{it!=null}}){
-                    p.color=gray
-                    canvas.drawText(if(selectedLines.isEmpty())"یک شاخص انتخاب کنید" else "در این بازه داده‌ای نیست",width/2f,height/2f,p)
-                }
+                var visible=false
                 selectedLines.forEach{i->
-                    val series=values[i]
-                    val valid=series.filterNotNull()
+                    val series=dates.map{data[it]?.get(i)}
+                    val valid=series.filterIndexed{j,_->x(j)>=0 && x(j)<width}.filterNotNull()
                     if(valid.isEmpty())return@forEach
+                    visible=true
                     val low=valid.minOrNull()!!
                     val high=valid.maxOrNull()!!
                     p.color=lineColors[i];p.strokeWidth=dp(2).toFloat()
                     var last:Float?=null
                     series.forEachIndexed{j,v->
                         if(v==null)last=null else{
-                            val y=if(low==high)(top+bottom)/2 else bottom-((v-low)/(high-low)).toFloat()*(bottom-top)
+                            val y=if(low==high)(top+bottom)/2 else bottom-((v-low)/(high-low)).coerceIn(0.0,1.0).toFloat()*(bottom-top)
                             last?.let{canvas.drawLine(x(j-1),it,x(j),y,p)}
-                            canvas.drawCircle(x(j),y,dp(if(j==focus)5 else 3).toFloat(),p)
+                            canvas.drawCircle(x(j),y,dp(if(dates[j]==focus)5 else 3).toFloat(),p)
                             last=y
                         }
                     }
                 }
+                if(!visible && !loading){
+                    p.color=gray
+                    canvas.drawText(if(selectedLines.isEmpty())"یک شاخص انتخاب کنید" else "در این بازه داده‌ای نیست",width/2f,height/2f,p)
+                }
             }
         },h=190)
+        now.setOnClickListener{display.returnToday()}
         chart.put(label("برای روزهای قبل به راست بکشید و برای جزئیات روی روز بزنید",12,gray),h=30)
         chart.put(label("مقیاس هر خط از کمترین تا بیشترین مقدار خودش است",12,gray),h=24)
         listOf("ترازو" to (0..12),"فعالیت و تغذیه" to (13..18)).forEach{(group,indices)->
@@ -305,24 +387,27 @@ class MainActivity:Activity(){
                     style()
                     chip.setOnClickListener{
                         if(!selectedLines.add(i))selectedLines.remove(i)
-                        style();display.invalidate();showValues()
+                        style();display.invalidate();showValues();refreshSteps()
                     }
                 }
             }
         }
         showValues()
-        if(canReadSteps()){
-            val manager=getSystemService(HealthConnectManager::class.java)?:return
-            dates.forEachIndexed{j,d->
+        refreshSteps=refresh@{
+            if(13 !in selectedLines || !canReadSteps())return@refresh
+            val manager=getSystemService(HealthConnectManager::class.java)?:return@refresh
+            repeat(10){j->
+                val d=reportEnd.minusDays(j.toLong())
+                if(!fetchedSteps.add(d))return@repeat
                 val zone=ZoneId.systemDefault()
                 val range=TimeInstantRangeFilter.Builder().setStartTime(d.atStartOfDay(zone).toInstant()).setEndTime(d.plusDays(1).atStartOfDay(zone).toInstant()).build()
                 val type=StepsRecord.STEPS_COUNT_TOTAL
                 val request=AggregateRecordsRequest.Builder<Long>(range).addAggregationType(type).build()
                 try{manager.aggregate(request,mainExecutor,object:OutcomeReceiver<AggregateRecordsResponse<Long>,HealthConnectException>{
                     override fun onResult(result:AggregateRecordsResponse<Long>){
-                        result.get(type)?.let{values[13][j]=it.toDouble();display.invalidate();if(j==focus)showValues()}
+                        result.get(type)?.let{data.getOrPut(d){arrayOfNulls(19)}[13]=it.toDouble();display.invalidate();if(d==focus)showValues()}
                     }
-                    override fun onError(error:HealthConnectException){}
+                    override fun onError(error:HealthConnectException){fetchedSteps.remove(d)}
                 })}catch(_:RuntimeException){}
             }
         }
@@ -337,7 +422,6 @@ class MainActivity:Activity(){
         side.put(label(fmt(abs(remaining)),28,white),h=43)
         side.put(label("کالری",15,white),h=24)
         side.put(label(if(remaining<0)"اضافه" else "باقی‌مانده",15,white),h=25)
-        hero.put(View(this@MainActivity).apply{setBackgroundColor(tint(white,160))},1,80)
         val gauge=hero.put(object:FrameLayout(this@MainActivity){
             val paint=Paint(1).apply{style=Paint.Style.STROKE;strokeCap=Paint.Cap.ROUND}
             init{setWillNotDraw(false)}
@@ -513,19 +597,29 @@ class MainActivity:Activity(){
     }
     fun lightShade(c:Int)=Color.rgb(232+Color.red(c)/12,232+Color.green(c)/12,232+Color.blue(c)/12)
     fun message(s:String)=Toast.makeText(this,s,Toast.LENGTH_SHORT).show()
-    fun sheet(title:String,content:LinearLayout.(Dialog)->Unit){
-        val dialog=Dialog(this)
+    fun sheet(title:String,fullScreen:Boolean=false,content:LinearLayout.(Dialog)->Unit){
+        val dialog=if(fullScreen)Dialog(this,android.R.style.Theme_Material_Light_NoActionBar) else Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val box=panel(p=18)
         val head=box.put(panel(true))
         head.put(label(title,21,center=false),0,48)
         head.put(label("×",24,gray),48,48).setOnClickListener{dialog.dismiss()}
         box.content(dialog)
-        dialog.setContentView(ScrollView(this).apply{addView(box)})
+        if(fullScreen){
+            dialog.window?.setDecorFitsSystemWindows(false)
+            box.clipChildren=true
+            box.clipToPadding=true
+            box.setOnApplyWindowInsetsListener{v,insets->
+                val safe=insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                v.setPadding(dp(16)+safe.left,dp(6)+safe.top,dp(16)+safe.right,safe.bottom)
+                insets
+            }
+            dialog.setContentView(box)
+        }else dialog.setContentView(ScrollView(this).apply{addView(box)})
         dialog.window!!.apply{
-            setBackgroundDrawable(shape(white,24))
+            setBackgroundDrawable(shape(white,if(fullScreen)0 else 24))
             setGravity(Gravity.BOTTOM)
-            setLayout(-1,-2)
+            setLayout(-1,if(fullScreen)-1 else -2)
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
         dialog.show()
@@ -555,14 +649,14 @@ class MainActivity:Activity(){
             else{prefs.edit().putInt("steps$day",n.toInt()).apply();dialog.dismiss();render()}
         },h=52,gap=12)
     }
-    private fun snapshot():Snapshot{
+    private fun snapshot(includeCatalog:Boolean=true):Snapshot{
         val raw=db.readableDatabase.rawQuery("SELECT raw FROM measurements ORDER BY day,stamp",null).use{c->
             buildList{while(c.moveToNext())add(c.getString(0))}
         }
         return Snapshot(db.entries(listOf(LocalDate.of(1,1,1),LocalDate.of(9999,12,31))),raw,goals,
             prefs.all.filterKeys{it.startsWith("steps")}.mapValues{it.value as Int},
-            prefs.getStringSet("custom",emptySet()).orEmpty().toSet(),
-            if(catalogFile.baseFile.exists())catalogFile.readFully().decodeToString() else "")
+            if(includeCatalog)prefs.getStringSet("custom",emptySet()).orEmpty().toSet() else emptySet(),
+            if(includeCatalog && catalogFile.baseFile.exists())catalogFile.readFully().decodeToString() else "")
     }
     private fun restoreSettings(data:Snapshot){
         if(data.catalog.isEmpty())catalogFile.delete() else {
@@ -590,6 +684,39 @@ class MainActivity:Activity(){
             sql.setTransactionSuccessful()
         }catch(e:Exception){restoreSettings(old);throw e}
         finally{sql.endTransaction()}
+    }
+    private fun exportAnalysis(uri:android.net.Uri){
+        fun write(steps:Map<String,Long>,unavailable:Boolean=false){
+            Thread{
+                val result=runCatching{
+                    val text=snapshot(includeCatalog=false).analysisJson(steps)
+                    requireNotNull(contentResolver.openOutputStream(uri,"wt")).bufferedWriter().use{it.write(text)}
+                }
+                runOnUiThread{
+                    message(when{
+                        result.isFailure->"ذخیره فایل تحلیل انجام نشد"
+                        unavailable->"فایل ذخیره شد. قدم‌های خودکار در دسترس نبودند."
+                        else->"فایل تحلیل ذخیره شد"
+                    })
+                }
+            }.start()
+        }
+        val manager=getSystemService(HealthConnectManager::class.java)
+        if(manager==null || !canReadSteps()){write(emptyMap(),true);return}
+        val today=LocalDate.now()
+        val range=LocalTimeRangeFilter.Builder().setStartTime(today.minusDays(29).atStartOfDay())
+            .setEndTime(today.plusDays(1).atStartOfDay()).build()
+        val type=StepsRecord.STEPS_COUNT_TOTAL
+        val request=AggregateRecordsRequest.Builder<Long>(range).addAggregationType(type).build()
+        try{
+            manager.aggregateGroupByPeriod(request,Period.ofDays(1),mainExecutor,
+                object:OutcomeReceiver<List<AggregateRecordsGroupedByPeriodResponse<Long>>,HealthConnectException>{
+                    override fun onResult(result:List<AggregateRecordsGroupedByPeriodResponse<Long>>){
+                        write(result.mapNotNull{row->row.get(type)?.let{row.startTime.toLocalDate().toString() to it}}.toMap())
+                    }
+                    override fun onError(error:HealthConnectException){write(emptyMap(),true)}
+                })
+        }catch(_:RuntimeException){write(emptyMap(),true)}
     }
     private fun backupFile(uri:android.net.Uri,export:Boolean){
         Thread{
@@ -623,9 +750,9 @@ class MainActivity:Activity(){
         }.start()
     }
     fun settings()=sheet("تنظیمات"){dialog->
-        put(label("پشتیبان کامل برنامه",17,center=false),h=38)
+        put(label("پشتیبان و انتقال به گوشی جدید",17,center=false),h=38)
         val backup=put(panel(true))
-        backup.put(action("خروجی گرفتن"){
+        backup.put(action("خروجی کامل"){
             dialog.dismiss()
             startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
                 type="application/json";addCategory(Intent.CATEGORY_OPENABLE)
@@ -636,7 +763,18 @@ class MainActivity:Activity(){
             dialog.dismiss()
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},22)
         }
-        put(label("این فایل حاوی اطلاعات شخصی شماست. آن را در جای امن نگه دارید.",12,gray),h=34)
+        put(label("خروجی داده برای تحلیل با ChatGPT",16,colors[1]).apply{
+            background=shape(tint(colors[1]))
+        },h=50,gap=12).setOnClickListener{
+            dialog.dismiss()
+            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
+                type="application/json";addCategory(Intent.CATEGORY_OPENABLE)
+                putExtra(Intent.EXTRA_TITLE,"HealthyPack-analysis-"+LocalDate.now()+".json")
+            },23)
+        }
+        put(label("وعده‌ها، ترازو، هدف‌ها و قدم‌ها بدون بانک غذا",13,gray),h=26)
+        put(label("قدم‌های خودکار در صورت دسترسی برای ۳۰ روز اخیر است.",12,gray),h=24)
+        put(label("برای بازیابی، فایل خروجی کامل را نگه دارید.",12,gray),h=24)
         put(label("ورود بانک غذا از فایل JSON",15,colors[1]),h=52).setOnClickListener{
             dialog.dismiss()
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},12)
@@ -663,6 +801,7 @@ class MainActivity:Activity(){
         super.onActivityResult(requestCode,resultCode,data)
         val uri=data?.data?:return
         if(resultCode!=RESULT_OK)return
+        if(requestCode==23){exportAnalysis(uri);return}
         if(requestCode==21 || requestCode==22){backupFile(uri,requestCode==21);return}
         if(requestCode==12){
             Thread {
@@ -696,14 +835,106 @@ class MainActivity:Activity(){
     fun customFoods()=prefs.getStringSet("custom",emptySet()).orEmpty().map{line->
         Food(line.substringBefore('|'),line.substringAfter('|').split(',').map(String::toDouble))
     }
-    fun search()=sheet("ثبت غذا"){dialog->
+    private fun validPortion(n:Double,bulk:Boolean)=if(bulk)n in 1.0..400.0 else n in 0.1..10.0
+
+    private fun LinearLayout.portionControls(qty:EditText,plus:View,minus:View,bulk:()->Boolean):()->Unit{
+        val slider=put(SeekBar(this@MainActivity),h=48)
+        slider.layoutDirection=View.LAYOUT_DIRECTION_LTR
+        slider.progressTintList=android.content.res.ColorStateList.valueOf(orange)
+        slider.thumbTintList=slider.progressTintList
+        fun upper()=if(bulk())400.0 else 10.0
+        fun lower()=if(bulk())1.0 else 0.1
+        fun setAmount(n:Double){
+            val value=n.coerceIn(lower(),upper())
+            qty.setText(java.math.BigDecimal.valueOf(value).setScale(2,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString())
+            qty.setSelection(qty.length())
+        }
+        plus.setOnClickListener{setAmount((qty.value()?:0.0)+1)}
+        minus.setOnClickListener{setAmount((qty.value()?:lower())-1)}
+        slider.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+            override fun onProgressChanged(view:SeekBar,n:Int,user:Boolean){
+                if(user)setAmount(if(bulk())n.toDouble() else n/10.0)
+            }
+            override fun onStartTrackingTouch(view:SeekBar){}
+            override fun onStopTrackingTouch(view:SeekBar){}
+        })
+        return {
+            slider.min=1
+            slider.max=if(bulk())400 else 100
+            slider.progress=((qty.value()?:lower()).coerceIn(lower(),upper())*(if(bulk())1 else 10)).roundToInt()
+        }
+    }
+
+    private fun mealText(afterSave:()->Unit)=sheet("ثبت از متن JSON"){dialog->
+        put(label("مقادیر هر ردیف برای کل غذای خورده‌شده است.",14,gray),h=34)
+        put(label("کپی دستور و نمونه برای ChatGPT",15,colors[1]),h=48).setOnClickListener{
+            getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("HealthyPack",mealPrompt))
+            message("دستور و نمونه کپی شد")
+        }
+        val input=put(EditText(this@MainActivity).apply{
+            hint="متن JSON را اینجا بچسبانید"
+            textDirection=View.TEXT_DIRECTION_LTR
+            gravity=Gravity.TOP or Gravity.LEFT
+            background=shape(light,12)
+            setPadding(dp(10),dp(10),dp(10),dp(10))
+            textSize=14f
+            setHorizontallyScrolling(false)
+            setOnTouchListener{v,e->
+                if(v.canScrollVertically(1)||v.canScrollVertically(-1))
+                    v.parent.requestDisallowInterceptTouchEvent(e.actionMasked==MotionEvent.ACTION_MOVE || e.actionMasked==MotionEvent.ACTION_DOWN)
+                false
+            }
+        },h=146)
+        val preview=put(panel(),gap=10)
+        fun refresh(){
+            preview.removeAllViews()
+            if(input.text.isBlank())return
+            val meals=runCatching{parseMealText(input.text.toString())}.getOrNull()
+            if(meals==null){
+                preview.put(label("قالب، نام غذا و هر پنج مقدار عددی را بررسی کنید.",14,Color.RED),h=42)
+                return
+            }
+            preview.put(label(date(day),14,gray),h=32)
+            meals.forEach{food->
+                val row=preview.put(panel(true))
+                row.put(label(food.name,15,center=false),0,40)
+                row.put(label(fmt(food.portion(1.0)[0])+" کالری",14,orange),100,40)
+            }
+            val totals=preview.put(panel(c=light,p=10),gap=6)
+            for(i in 0..4){
+                val row=totals.put(panel(true))
+                row.put(label(names[i],14,center=false),0,30)
+                row.put(label(fmt(meals.sumOf{it.values[i]/100})+if(i==0)" کالری" else " گرم",15,colors[i]),0,30)
+            }
+            preview.put(action("ثبت "+fmt(meals.size)+" غذا"){
+                val time=LocalTime.now().toString().take(5)
+                runCatching{db.saveAll(meals.map{Entry(0,day,time,it,1.0,false)})}
+                    .onSuccess{dialog.dismiss();afterSave();message("غذاها ثبت شدند")}
+                    .onFailure{message("ثبت انجام نشد")}
+            },h=50,gap=10)
+        }
+        input.watch{refresh()}
+    }
+
+    fun search()=sheet("ثبت غذا",fullScreen=true){dialog->
         val pending=linkedMapOf<CatalogItem,Entry>()
         val query=field("جست‌وجوی غذا",numeric=false)
         val options=put(panel(true))
         val review=options.put(label("انتخاب‌ها",14,colors[1]),0,44)
         options.put(label("＋ غذای جدید",14,orange),0,44).setOnClickListener{custom()}
+        options.put(label("متن JSON",14,colors[1]),0,44).setOnClickListener{
+            mealText{
+                if(pending.isEmpty())dialog.dismiss()
+                render()
+            }
+        }
         val save=put(action("ثبت گروهی"){ },h=48)
-        val viewport=put(ScrollView(this@MainActivity),h=minOf(390,resources.configuration.screenHeightDp/2),gap=8)
+        val viewport=ScrollView(this@MainActivity).apply{
+            clipChildren=true
+            clipToPadding=true
+            isFocusableInTouchMode=true
+        }
+        addView(viewport,LinearLayout.LayoutParams(-1,0,1f).apply{topMargin=dp(8)})
         val list=panel()
         viewport.addView(list)
         var reviewing=false
@@ -736,7 +967,8 @@ class MainActivity:Activity(){
                 row.put(label(food.name,15,center=false),0)
                 val amount=row.put(label("",13,gray),0)
                 val toggle=row.put(label("",22,orange),48,48)
-                val tools=box.put(panel(true,light,4))
+                val editor=box.put(panel(c=light,p=4))
+                val tools=editor.put(panel(true))
                 val plus=tools.put(label("+",22,orange),42,48)
                 val input=tools.field("مقدار")
                 input.layoutParams=LinearLayout.LayoutParams(0,dp(48),1f)
@@ -749,7 +981,7 @@ class MainActivity:Activity(){
                     if(!serving && (f.baseUnit=="گرم" || f.baseUnit.startsWith("میلی")))100.0 else 1.0,serving)
                 fun draw(){
                     val e=pending[item]
-                    tools.visibility=if(e==null)View.GONE else View.VISIBLE
+                    editor.visibility=if(e==null)View.GONE else View.VISIBLE
                     toggle.text=if(e==null)"＋" else "×"
                     val sample=e?:initial(food,false)
                     amount.text=if(e==null)fmt(sample.qty)+" "+sample.unit else fmt(e.totals[0])+" کالری"
@@ -779,16 +1011,12 @@ class MainActivity:Activity(){
                     }
                 }
                 fun bulk()=pending[item]?.unit?.let{it=="گرم" || it.startsWith("میلی")}==true
-                fun change(delta:Int){
-                    val n=((input.value()?:0.0)+delta).coerceIn(if(bulk())1.0 else 0.1,if(bulk())400.0 else 10.0)
-                    input.setText(java.math.BigDecimal.valueOf(n).stripTrailingZeros().toPlainString())
-                }
-                plus.setOnClickListener{change(1)}
-                minus.setOnClickListener{change(-1)}
+                val syncSlider=editor.portionControls(input,plus,minus,::bulk)
                 input.watch{
                     val e=pending[item]?:return@watch
                     val n=input.value()?:0.0
-                    val valid=if(bulk())n in 1.0..400.0 else n in 0.1..10.0
+                    syncSlider()
+                    val valid=validPortion(n,bulk())
                     pending[item]=e.copy(qty=if(valid)n else 0.0)
                     amount.text=if(valid)fmt(pending.getValue(item).totals[0])+" کالری" else "مقدار نامعتبر"
                     summary()
@@ -850,33 +1078,12 @@ class MainActivity:Activity(){
         qty.gravity=Gravity.CENTER
         qty.layoutParams=LinearLayout.LayoutParams(0,dp(52),1f)
         val minus=amount.put(label("−",24,orange),48,52)
-        val slider=put(SeekBar(this@MainActivity),h=48)
-        slider.layoutDirection=View.LAYOUT_DIRECTION_LTR
-        slider.progressTintList=android.content.res.ColorStateList.valueOf(orange)
-        slider.thumbTintList=slider.progressTintList
         fun bulk()=record.unit=="گرم" || record.unit.startsWith("میلی")
-        fun upper()=if(bulk())400.0 else 10.0
-        fun lower()=if(bulk())1.0 else 0.1
-        fun setAmount(n:Double){
-            val value=n.coerceIn(lower(),upper())
-            qty.setText(java.math.BigDecimal.valueOf(value).setScale(2,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString())
-            qty.setSelection(qty.length())
-        }
-        plus.setOnClickListener{setAmount((qty.value()?:0.0)+1)}
-        minus.setOnClickListener{setAmount((qty.value()?:lower())-1)}
-        slider.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-            override fun onProgressChanged(view:SeekBar,n:Int,user:Boolean){
-                if(user)setAmount(if(bulk())n.toDouble() else n/10.0)
-            }
-            override fun onStartTrackingTouch(view:SeekBar){}
-            override fun onStopTrackingTouch(view:SeekBar){}
-        })
+        val syncSlider=portionControls(qty,plus,minus,::bulk)
         val units=put(panel(true),gap=8)
         val preview=put(panel(c=light,p=12),gap=10)
         fun update(){
-            slider.min=1
-            slider.max=if(bulk())400 else 100
-            slider.progress=((qty.value()?:lower()).coerceIn(lower(),upper())*(if(bulk())1 else 10)).roundToInt()
+            syncSlider()
             preview.removeAllViews()
             val totals=record.copy(qty=qty.value()?:0.0).totals
             totals.forEachIndexed{i,v->
@@ -902,7 +1109,7 @@ class MainActivity:Activity(){
         unitButtons();qty.watch{update()};update()
         put(action(if(e.id==0L)"ثبت غذا" else "ذخیره تغییرات"){
             val n=qty.value()
-            if(n==null || n !in lower()..upper())message("مقدار باید بین "+fmt(lower())+" و "+fmt(upper())+" باشد")
+            if(n==null || !validPortion(n,bulk()))message(if(bulk())"مقدار باید بین ۱ و ۴۰۰ باشد" else "مقدار باید بین ۰٫۱ و ۱۰ باشد")
             else{
                 db.save(record.copy(qty=n))
                 dialog.dismiss();choose(record.day);message("غذا ذخیره شد")

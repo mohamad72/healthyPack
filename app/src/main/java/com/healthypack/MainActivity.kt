@@ -169,7 +169,7 @@ class MainActivity:Activity(){
             tab.put(label(name,14,if(active)orange else gray),h=24)
             if(i!=2)tab.setOnClickListener{trends=i==3;nutrition=i==1;render()}
         }
-        dock.put(label("🍌 ⁺",28).apply{setTextColor(white);setOnClickListener{search()}}.apply{background=shape(Color.rgb(255,154,22),40,Color.rgb(255,71,0));elevation=dp(1).toFloat();contentDescription="ثبت غذا"},68,68,12)
+        dock.put(label("🍌",28).apply{setTextColor(white);setOnClickListener{search()}}.apply{background=shape(Color.rgb(255,154,22),40,Color.rgb(255,71,0));elevation=dp(1).toFloat();contentDescription="ثبت غذا"},68,68,12)
         setContentView(root)
     }
     fun LinearLayout.calendar(){
@@ -385,7 +385,7 @@ class MainActivity:Activity(){
         val g=goals
         val selectors=put(panel(true),gap=12)
         for(i in 0..4){
-            val col=selectors.put(card(p=5),0,gap=if(i==0)0 else 5)
+            val col=selectors.put(card(p=9),0,gap=if(i==0)0 else 5)
             if(metric==i)col.background=shape(Color.rgb(250,252,255),16).apply{setStroke(dp(1),this@MainActivity.colors[i]);setColor(lightShade(this@MainActivity.colors[i]))}
             col.put(label(symbols[i],21),h=30)
             col.put(label(names[i],12),h=22)

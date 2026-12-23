@@ -155,6 +155,16 @@ class MainActivity:Activity(){
         title.put(label(if(trends)"روند  📈" else if(nutrition)"تغذیه  🍴" else "امروز  📊",26,center=false),h=40)
         title.put(label(date(day),15,gray,center=false),h=26)
         title.setOnClickListener{choose(LocalDate.now())}
+        if(!nutrition && !trends){
+            head.put(label("☀",24,orange).apply{
+                background=shape(white).apply{setStroke(dp(1),tint(gray,32))}
+                contentDescription="آب‌وهوای ساعتی تجریش در Weather Channel"
+                setOnClickListener{
+                    val intent=Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://weather.com/ir/tehran/tehran/locality/tajrish/hourbyhour"))
+                    try{startActivity(intent)}catch(_:ActivityNotFoundException){message("مرورگری برای باز کردن آب‌وهوا پیدا نشد")}
+                }
+            },48,48,8)
+        }
         head.put(icon("gear",ink,24).apply{background=shape(white).apply{setStroke(dp(1),tint(gray,32))};contentDescription="تنظیمات";setOnClickListener{settings()}},48,48)
         val records=db.entries(days)
         val today=records.filter{it.day==day}

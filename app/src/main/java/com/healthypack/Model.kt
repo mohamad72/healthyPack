@@ -11,7 +11,7 @@ fun week(day:LocalDate) = day.minusDays((day.dayOfWeek.value+1L)%7).let { start 
     List(7){ start.plusDays(it.toLong()) }
 }
 
-data class Food(val name:String, val values:List<Double>, val unit:String="گرم", val size:Double=1.0){
+data class Food(val name:String, val values:List<Double>, val unit:String="گرم", val size:Double=1.0, val baseUnit:String="گرم"){
     fun portion(amount:Double) = values.map { it*amount/100 }
 }
 val foods = listOf(

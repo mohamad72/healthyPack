@@ -6,19 +6,21 @@ import java.time.LocalDate
 
 data class Entry(val id:Long,val day:LocalDate,val time:String,val food:Food,val qty:Double,val serving:Boolean){
     val totals=food.portion(qty * if(serving) food.size else 1.0)
-    val unit=if(serving) food.unit else "گرم"
+    val unit=if(serving) food.unit else food.baseUnit
 }
-class Diary(context:Context):SQLiteOpenHelper(context,"diary.db",null,1){
+class Diary(context:Context):SQLiteOpenHelper(context,"diary.db",null,2){
     override fun onCreate(db:SQLiteDatabase){
-        db.execSQL("CREATE TABLE meals(id INTEGER PRIMARY KEY,day TEXT,clock TEXT,name TEXT,nutrients TEXT,unit TEXT,size REAL,qty REAL,serving INTEGER)")
+        db.execSQL("CREATE TABLE meals(id INTEGER PRIMARY KEY,day TEXT,clock TEXT,name TEXT,nutrients TEXT,unit TEXT,size REAL,qty REAL,serving INTEGER,baseUnit TEXT)")
         db.execSQL("CREATE INDEX calendar ON meals(day,clock)")
         db.execSQL("CREATE TABLE measurements(stamp TEXT PRIMARY KEY,day TEXT,raw TEXT)")
     }
-    override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int)=Unit
+    override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
+        if(old<2) db.execSQL("ALTER TABLE meals ADD COLUMN baseUnit TEXT DEFAULT 'گرم'")
+    }
     fun save(e:Entry){
         writableDatabase.insertWithOnConflict("meals",null,ContentValues().apply{
             if(e.id>0) put("id",e.id)
-            put("day",e.day.toString()); put("clock",e.time); put("name",e.food.name)
+            put("baseUnit",e.food.baseUnit); put("day",e.day.toString()); put("clock",e.time); put("name",e.food.name)
             put("nutrients",e.food.values.joinToString(",")); put("unit",e.food.unit)
             put("size",e.food.size); put("qty",e.qty); put("serving",e.serving)
         },SQLiteDatabase.CONFLICT_REPLACE).also { check(it != -1L) }
@@ -26,7 +28,7 @@ class Diary(context:Context):SQLiteOpenHelper(context,"diary.db",null,1){
     fun entries(days:List<LocalDate>)=readableDatabase.rawQuery("SELECT * FROM meals WHERE day BETWEEN ? AND ? ORDER BY clock,id",
         arrayOf(days.first().toString(),days.last().toString())).use { c ->
         buildList { while(c.moveToNext()) add(Entry(c.getLong(0),LocalDate.parse(c.getString(1)),c.getString(2),
-            Food(c.getString(3),c.getString(4).split(',').map(String::toDouble),c.getString(5),c.getDouble(6)),c.getDouble(7),c.getInt(8)==1)) }
+            Food(c.getString(3),c.getString(4).split(',').map(String::toDouble),c.getString(5),c.getDouble(6),c.getString(9)),c.getDouble(7),c.getInt(8)==1)) }
     }
     fun latest(day:LocalDate)=readableDatabase.rawQuery("SELECT raw FROM measurements WHERE day<=? ORDER BY day DESC,stamp DESC LIMIT 1",arrayOf(day.toString()))
         .use{if(it.moveToFirst()) scale(it.getString(0)) else null}

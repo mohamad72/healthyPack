@@ -30,6 +30,9 @@ class Diary(context:Context):SQLiteOpenHelper(context,"diary.db",null,2){
         buildList { while(c.moveToNext()) add(Entry(c.getLong(0),LocalDate.parse(c.getString(1)),c.getString(2),
             Food(c.getString(3),c.getString(4).split(',').map(String::toDouble),c.getString(5),c.getDouble(6),c.getString(9)),c.getDouble(7),c.getInt(8)==1)) }
     }
+    fun scaleRows(start:LocalDate,end:LocalDate)=readableDatabase.rawQuery("SELECT day,raw FROM measurements WHERE day BETWEEN ? AND ? ORDER BY day,stamp",arrayOf(start.toString(),end.toString())).use { c ->
+        buildMap { while(c.moveToNext()) put(LocalDate.parse(c.getString(0)),c.getString(1)) }
+    }
     fun latest(day:LocalDate)=readableDatabase.rawQuery("SELECT raw FROM measurements WHERE day<=? ORDER BY day DESC,stamp DESC LIMIT 1",arrayOf(day.toString()))
         .use{if(it.moveToFirst()) scale(it.getString(0)) else null}
     fun importScale(lines:Sequence<String>):Int {

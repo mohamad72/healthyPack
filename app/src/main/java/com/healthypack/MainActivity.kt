@@ -30,7 +30,11 @@ class MainActivity:Activity(){
     val light=Color.parseColor("#F5F6F9")
     val white=Color.WHITE
     var day=LocalDate.now()
+    var trends=false
     var nutrition=false
+    var trendA=0
+    var trendB=-1
+    var trendLength=30
     var metric=0
     val days get()=week(day)
     val goals get()=listOf(2200,165,240,70,30,8000).mapIndexed{i,v->prefs.getFloat("g$i",v.toFloat()).toDouble()}
@@ -148,22 +152,22 @@ class MainActivity:Activity(){
         scroll.addView(page)
         val head=page.put(panel(true))
         val title=head.put(panel(),0)
-        title.put(label(if(nutrition)"تغذیه  🍴" else "امروز  📊",26,center=false),h=40)
+        title.put(label(if(trends)"روند  📈" else if(nutrition)"تغذیه  🍴" else "امروز  📊",26,center=false),h=40)
         title.put(label(date(day),15,gray,center=false),h=26)
         title.setOnClickListener{choose(LocalDate.now())}
         head.put(icon("gear",ink,24).apply{background=shape(white).apply{setStroke(dp(1),tint(gray,32))};contentDescription="تنظیمات";setOnClickListener{settings()}},48,48)
         val records=db.entries(days)
         val today=records.filter{it.day==day}
         val sums=List(5){i->today.sumOf{it.totals[i]}}
-        if(nutrition) page.details(records,today,sums) else page.dashboard(sums)
+        if(trends) page.trendsPage() else if(nutrition) page.details(records,today,sums) else page.dashboard(sums)
         val dock=root.put(panel(true,p=16))
         val nav=dock.put(panel(true,white,5,40,6),0,68)
         listOf("home" to "امروز","bowl" to "تغذیه","gym" to "تمرین","trend" to "روند").forEachIndexed{i,(icon,name)->
-            val active=i==if(nutrition)1 else 0
+            val active=i==if(trends)3 else if(nutrition)1 else 0
             val tab=nav.put(panel(c=if(active)tint(orange,36) else white,r=40),0,-1)
             tab.put(icon(icon,if(active)orange else gray,23),h=29)
             tab.put(label(name,14,if(active)orange else gray),h=24)
-            if(i<2)tab.setOnClickListener{nutrition=i==1;render()}
+            if(i!=2)tab.setOnClickListener{trends=i==3;nutrition=i==1;render()}
         }
         dock.put(label("🍌 ⁺",28).apply{setTextColor(white);setOnClickListener{search()}}.apply{background=shape(Color.rgb(255,154,22),40,Color.rgb(255,71,0));elevation=dp(1).toFloat();contentDescription="ثبت غذا"},68,68,12)
         setContentView(root)
@@ -184,6 +188,90 @@ class MainActivity:Activity(){
             cell.put(label(if(active)"━━" else "",10,orange),h=10)
             cell.setOnClickListener{choose(d)}
         }
+    }
+    private val trendNames=listOf("وزن (کیلوگرم)","چربی بدن (٪)","عضله (٪)","پروتئین بدن (٪)","استخوان (٪)","BMI", "سوخت‌وساز پایه (کالری)","آب بدن (٪)","توده بدون چربی (کیلوگرم)","AMR (کالری)","چربی زیرپوستی (کیلوگرم)","عضله اسکلتی (کیلوگرم)","شاخص چربی احشایی", "قدم‌ها", "کالری مصرفی", "پروتئین مصرفی (گرم)", "کربوهیدرات (گرم)", "چربی مصرفی (گرم)", "فیبر (گرم)")
+    fun LinearLayout.trendsPage(){
+        val controls=put(card(),gap=12)
+        controls.put(label("شاخص‌ها و مقایسه",18,center=false),h=40)
+        fun selector(index:Int){
+            val selected=if(index==0)trendA else trendB
+            controls.put(label((if(index==0)"نمودار اول  ·  " else "نمودار دوم  ·  ")+(if(selected<0)"انتخاب نشده" else trendNames[selected])+"  ▾",15,if(index==0)colors[1] else orange),h=48).setOnClickListener{
+                val choices=(if(index==1)listOf("بدون مقایسه") else emptyList())+trendNames
+                AlertDialog.Builder(this@MainActivity).setTitle("انتخاب شاخص").setItems(choices.toTypedArray()){_,n->
+                    if(index==0)trendA=n else trendB=n-1
+                    render()
+                }.show()
+            }
+        }
+        selector(0);selector(1)
+        val periods=controls.put(panel(true))
+        listOf(7,30,90).forEach { n->periods.put(label(fmt(n)+" روز",14,if(n==trendLength)orange else gray),0,44).setOnClickListener{trendLength=n;render()} }
+        val arrows=controls.put(panel(true))
+        arrows.put(label("بازه قبل",14,gray),0,44).setOnClickListener{choose(day.minusDays(trendLength.toLong()))}
+        arrows.put(label("تا "+date(day,"d MMM yyyy"),13),0,44).setOnClickListener{choose(LocalDate.now())}
+        arrows.put(label("بازه بعد",14,gray),0,44).setOnClickListener{choose(day.plusDays(trendLength.toLong()))}
+        val selected=day
+        val dates=List(trendLength){selected.minusDays((trendLength-1-it).toLong())}
+        val entries=db.entries(dates).groupBy{it.day}
+        val scaleRows=db.scaleRows(dates.first(),dates.last())
+        val steps=mutableMapOf<LocalDate,Long>()
+        dates.forEach{ d->prefs.getInt("steps$d",-1).takeIf{it>=0}?.let{steps[d]=it.toLong()} }
+        val chart=put(card(),gap=12)
+        chart.put(label("هر نقطه نشان‌دهنده یک روز است",13,gray,center=false),h=36)
+        val display=chart.put(object:View(this@MainActivity){
+            override fun onDraw(canvas:Canvas){
+                super.onDraw(canvas)
+                val paint=Paint(1).apply{strokeWidth=dp(2).toFloat();textSize=dp(10).toFloat()}
+                val left=dp(12).toFloat();val right=width-dp(12).toFloat();val top=dp(30).toFloat();val bottom=height-dp(28).toFloat()
+                paint.color=Color.LTGRAY
+                for(i in 0..4){val y=top+(bottom-top)*i/4;canvas.drawLine(left,y,right,y,paint)}
+                fun drawSeries(index:Int,color:Int,side:Boolean){
+                    if(index<0)return
+                    val vals=dates.map{d->
+                        when {
+                            index<13 -> scaleRows[d]?.split(',')?.getOrNull(index+1)?.trim()?.trim('"')?.replace(Regex("[^0-9.\\-]"),"")?.toDoubleOrNull()
+                            index==13 -> steps[d]?.toDouble()
+                            else -> entries[d]?.sumOf{it.totals[index-14]}
+                        }
+                    }
+                    val available=vals.filterNotNull()
+                    if(available.isEmpty())return
+                    var min=available.minOrNull()!!;var max=available.maxOrNull()!!
+                    if(max==min){min-=1;max+=1}
+                    paint.color=color;paint.style=Paint.Style.FILL
+                    canvas.drawText(fmt(max),if(side)width-dp(55).toFloat() else left,top-dp(8),paint)
+                    canvas.drawText(fmt(min),if(side)width-dp(55).toFloat() else left,bottom+dp(14),paint)
+                    var previous:Pair<Float,Float>?=null
+                    vals.forEachIndexed{i,v->
+                        if(v==null){previous=null;return@forEachIndexed}
+                        val x=left+(right-left)*i/(dates.size-1).coerceAtLeast(1)
+                        val y=bottom-((v-min)/(max-min)).toFloat()*(bottom-top)
+                        previous?.let{canvas.drawLine(it.first,it.second,x,y,paint)}
+                        canvas.drawCircle(x,y,dp(2).toFloat(),paint);previous=x to y
+                    }
+                }
+                drawSeries(trendA,colors[1],false);drawSeries(trendB,orange,true)
+            }
+        },h=230)
+        val axis=chart.put(panel(true))
+        axis.put(label(date(dates.last(),"d MMM"),12,gray),0,30)
+        axis.put(label(date(dates.first(),"d MMM"),12,gray),0,30)
+        chart.put(label("هر شاخص با مقیاس رنگ خودش نمایش داده می‌شود",12,gray),h=35)
+        if(scaleRows.isEmpty() && entries.isEmpty() && steps.isEmpty())chart.put(label("برای این بازه داده‌ای ثبت نشده است",14,gray),h=45)
+        if((trendA==13 || trendB==13) && canReadSteps()){
+            val manager=getSystemService(HealthConnectManager::class.java)
+            if(manager!=null)dates.forEach{d->
+                val zone=ZoneId.systemDefault()
+                val range=TimeInstantRangeFilter.Builder().setStartTime(d.atStartOfDay(zone).toInstant()).setEndTime(d.plusDays(1).atStartOfDay(zone).toInstant()).build()
+                val type=StepsRecord.STEPS_COUNT_TOTAL
+                val request=AggregateRecordsRequest.Builder<Long>(range).addAggregationType(type).build()
+                try{manager.aggregate(request,mainExecutor,object:OutcomeReceiver<AggregateRecordsResponse<Long>,HealthConnectException>{
+                    override fun onResult(result:AggregateRecordsResponse<Long>){result.get(type)?.let{steps[d]=it;display.invalidate()}}
+                    override fun onError(error:HealthConnectException){}
+                })}catch(_:RuntimeException){}
+            }
+        }
+        if(trendA==13 || trendB==13)chart.put(label(if(canReadSteps())"قدم‌ها از Health Connect و ثبت دستی خوانده می‌شوند" else "برای قدم‌های خودکار از صفحه امروز اتصال را فعال کنید",12,gray),h=42)
     }
     fun LinearLayout.dashboard(s:List<Double>){
         calendar()
@@ -233,7 +321,7 @@ class MainActivity:Activity(){
                 val f=s[i]/g[i]
                 progress.put(label(fmt(f*100)+"٪",12,colors[i]),43,20)
                 progress.put(bar(colors[i],f),0,7,5)
-                box.setOnClickListener{metric=i;nutrition=true;render()}
+                box.setOnClickListener{metric=i;nutrition=true;trends=false;render()}
             }
         }
         val activity=put(panel(true),gap=12)

@@ -1,0 +1,463 @@
+package com.healthypack
+
+import android.app.*
+import android.content.*
+import android.graphics.*
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.text.*
+import android.view.*
+import android.widget.*
+import java.time.*
+import java.util.Locale
+import kotlin.math.*
+
+class MainActivity:Activity(){
+    val db by lazy { Diary(this) }
+    val prefs by lazy { getSharedPreferences("settings",0) }
+    val font by lazy { Typeface.createFromAsset(assets,"vazir.ttf") }
+    val names=listOf("کالری","پروتئین","کربوهیدرات","چربی","فیبر","قدم‌ها")
+    val symbols=listOf("🔥","💪","🌾","💧","🌿","👟")
+    val colors=listOf("#FF6815","#0687F8","#F6A300","#9945F6","#08AF61","#09B766").map(Color::parseColor)
+    val orange=colors[0]
+    val ink=Color.parseColor("#191E2B")
+    val gray=Color.parseColor("#626C80")
+    val light=Color.parseColor("#F5F6F9")
+    val white=Color.WHITE
+    var day=LocalDate.now()
+    var nutrition=false
+    var metric=0
+    val days get()=week(day)
+    val goals get()=listOf(2200,165,240,70,30,8000).mapIndexed{i,v->prefs.getFloat("g$i",v.toFloat()).toDouble()}
+    val fa=Locale.forLanguageTag("fa-IR-u-ca-persian")
+    fun date(d:LocalDate,pattern:String="EEEE، d MMMM yyyy")=
+        android.icu.text.SimpleDateFormat(pattern,fa).format(java.util.Date.from(d.atTime(12,0).atZone(ZoneId.systemDefault()).toInstant()))
+    fun fmt(n:Number)=java.text.DecimalFormat("#,##0.#",java.text.DecimalFormatSymbols(fa)).format(n)
+    fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
+    fun tint(c:Int,alpha:Int=24)=Color.argb(alpha,Color.red(c),Color.green(c),Color.blue(c))
+    fun shape(c:Int,r:Int=18,end:Int=c)=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(c,end)).apply{cornerRadius=dp(r).toFloat()}
+    fun panel(row:Boolean=false,c:Int=0,p:Int=0,r:Int=18,shadow:Int=0)=LinearLayout(this).apply{
+        orientation=if(row) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        gravity=Gravity.CENTER_VERTICAL
+        layoutDirection=View.LAYOUT_DIRECTION_RTL
+        background=shape(c,r)
+        elevation=dp(shadow).toFloat()
+        setPadding(dp(p),dp(p),dp(p),dp(p))
+    }
+    fun card(row:Boolean=false,p:Int=12)=panel(row,white,p,19,3)
+    fun <T:View> LinearLayout.put(v:T,w:Int=-1,h:Int=-2,gap:Int=0):T{
+        val horizontal=orientation==LinearLayout.HORIZONTAL
+        addView(v,LinearLayout.LayoutParams(if(w>0)dp(w) else w,if(h>0)dp(h) else h,if(w==0)1f else 0f).apply{
+            if(horizontal)marginStart=dp(gap) else topMargin=dp(gap)
+        })
+        return v
+    }
+    fun label(s:String,size:Int=14,c:Int=ink,b:Boolean=true,center:Boolean=true)=TextView(this).apply{
+        typeface=Typeface.create(font,if(b) 800 else 500,false)
+        text=s;textSize=size.toFloat();setTextColor(c)
+        gravity=if(center) Gravity.CENTER else Gravity.START or Gravity.CENTER_VERTICAL
+        textDirection=View.TEXT_DIRECTION_RTL
+        includeFontPadding=false
+        maxLines=1
+        setAutoSizeTextTypeUniformWithConfiguration(8,size,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+    }
+    fun action(s:String,fn:()->Unit)=label(s,15,white).apply{
+        background=shape(orange,16,Color.parseColor("#FF5100"))
+        setOnClickListener{fn()}
+    }
+    fun bar(c:Int,f:Double)=View(this).apply{
+        background=object:android.graphics.drawable.Drawable(){
+            val paint=Paint(1)
+            override fun draw(canvas:Canvas){
+                val rect=RectF(bounds)
+                paint.color=tint(gray,32)
+                canvas.drawRoundRect(rect,15f,15f,paint)
+                rect.right*=f.coerceIn(0.0,1.0).toFloat()
+                paint.color=c
+                canvas.drawRoundRect(rect,15f,15f,paint)
+            }
+            override fun setAlpha(a:Int){}
+            override fun setColorFilter(f:ColorFilter?){}
+            override fun getOpacity()=PixelFormat.TRANSLUCENT
+        }
+    }
+    override fun onCreate(state:Bundle?){
+        super.onCreate(state)
+        window.insetsController?.setSystemBarsAppearance(24,24)
+        state?.let{day=LocalDate.parse(it.getString("day"));nutrition=it.getBoolean("tab");metric=it.getInt("metric")}
+        render()
+    }
+    override fun onSaveInstanceState(out:Bundle){
+        super.onSaveInstanceState(out)
+        out.putString("day",day.toString());out.putBoolean("tab",nutrition);out.putInt("metric",metric)
+    }
+    fun choose(d:LocalDate){day=d;render()}
+    fun render(){
+        val root=panel(c=Color.rgb(251,252,254))
+        root.setOnApplyWindowInsetsListener{v,i->
+            val safe=i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            v.setPadding(safe.left,safe.top,safe.right,safe.bottom);i
+        }
+        val scroll=ScrollView(this)
+        root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        val page=panel(p=14)
+        scroll.addView(page)
+        val head=page.put(panel(true))
+        val title=head.put(panel(),0)
+        title.put(label(if(nutrition)"تغذیه  🍴" else "امروز  📊",26,center=false),h=40)
+        title.put(label(date(day),15,gray,center=false),h=26)
+        title.setOnClickListener{choose(LocalDate.now())}
+        head.put(label("⚙",26).apply{background=shape(white);elevation=dp(3).toFloat();contentDescription="تنظیمات";setOnClickListener{settings()}},48,48)
+        val records=db.entries(days)
+        val today=records.filter{it.day==day}
+        val sums=List(5){i->today.sumOf{it.totals[i]}}
+        if(nutrition) page.details(records,today,sums) else page.dashboard(sums)
+        val dock=root.put(panel(true,p=12))
+        val nav=dock.put(panel(true,white,5,40,6),0,68)
+        listOf("⌂" to "امروز","♨" to "تغذیه").forEachIndexed{i,(icon,name)->
+            val active=nutrition==(i==1)
+            val tab=nav.put(panel(c=if(active)tint(orange,36) else white,r=40),0,-1)
+            tab.put(label(icon,24,if(active)orange else gray),h=29)
+            tab.put(label(name,14,if(active)orange else gray),h=24)
+            tab.setOnClickListener{nutrition=i==1;render()}
+        }
+        dock.put(action("غذا ＋"){search()}.apply{background=shape(Color.rgb(255,154,22),40,Color.rgb(255,71,0));elevation=dp(5).toFloat();contentDescription="ثبت غذا"},68,68,12)
+        setContentView(root)
+    }
+    fun LinearLayout.calendar(){
+        val controls=put(panel(true),gap=4)
+        listOf("هفته قبل","امروز","هفته بعد").forEachIndexed{i,s->
+            controls.put(label(s,12,if(i==1)orange else gray),0,40).setOnClickListener{choose(if(i==1)LocalDate.now() else day.plusWeeks(i-1L))}
+        }
+        val row=put(panel(true))
+        days.forEachIndexed{i,d->
+            val active=d==day
+            val cell=row.put(panel(),0,gap=if(i==0)0 else 4)
+            val box=cell.put(panel(c=if(active)orange else light,p=3,r=14))
+            val c=if(active)white else ink
+            box.put(label(date(d,"EEEE"),12,c),h=21)
+            box.put(label(date(d,"d"),18,c),h=27)
+            cell.put(label(if(active)"━━" else "",10,orange),h=10)
+            cell.setOnClickListener{choose(d)}
+        }
+    }
+    fun LinearLayout.dashboard(s:List<Double>){
+        calendar()
+        val g=goals
+        val hero=put(panel(true,p=12),h=148,gap=5)
+        hero.background=shape(Color.rgb(255,164,45),23,Color.rgb(255,74,0))
+        val remaining=g[0]-s[0]
+        val side=hero.put(panel(),92)
+        side.put(label(fmt(abs(remaining)),28,white),h=43)
+        side.put(label("کالری",15,white),h=24)
+        side.put(label(if(remaining<0)"اضافه" else "باقی‌مانده",15,white),h=25)
+        hero.put(View(this@MainActivity).apply{setBackgroundColor(tint(white,160))},1,80)
+        val gauge=hero.put(object:FrameLayout(this@MainActivity){
+            val paint=Paint(1).apply{style=Paint.Style.STROKE;strokeCap=Paint.Cap.ROUND}
+            init{setWillNotDraw(false)}
+            override fun onDraw(canvas:Canvas){
+                val radius=min(width*.42f,height*.81f)
+                val x=width/2f
+                val y=height*.91f
+                val arc=RectF(x-radius,y-radius,x+radius,y+radius)
+                paint.strokeWidth=dp(14).toFloat()
+                paint.color=tint(white,90)
+                canvas.drawArc(arc,180f,180f,false,paint)
+                paint.color=white
+                val angle=180f*(s[0]/g[0]).coerceAtMost(1.0).toFloat()
+                canvas.drawArc(arc,180f,angle,false,paint)
+                val a=Math.toRadians(angle.toDouble())
+                paint.strokeWidth=dp(4).toFloat()
+                canvas.drawCircle(x-radius*cos(a).toFloat(),y-radius*sin(a).toFloat(),dp(9).toFloat(),paint)
+            }
+        },0,-1)
+        val center=panel()
+        center.put(label("♨",21,white),h=22)
+        center.put(label(fmt(s[0]),30,white),h=39)
+        center.put(label("از "+fmt(g[0])+" کالری",13,white),h=23)
+        gauge.addView(center,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM).apply{setMargins(dp(28),0,dp(28),0)})
+        listOf(listOf(2,1),listOf(4,3)).forEach{pair->
+            val row=put(panel(true),gap=12)
+            pair.forEachIndexed{j,i->
+                val box=row.put(card(p=10),0,gap=j*10)
+                val line=box.put(panel(true))
+                val values=line.put(panel(),0)
+                values.put(label(names[i],15,center=false),h=24)
+                values.put(label(fmt(s[i])+" از "+fmt(g[i])+" گرم",13,gray,center=false),h=23)
+                line.put(label(symbols[i],21).apply{background=shape(tint(colors[i]),22)},38,38,3)
+                val progress=box.put(panel(true),gap=3)
+                val f=s[i]/g[i]
+                progress.put(label(fmt(f*100)+"٪",12,colors[i]),43,20)
+                progress.put(bar(colors[i],f),0,7,5)
+                box.setOnClickListener{metric=i;nutrition=true;render()}
+            }
+        }
+        val activity=put(panel(true),gap=12)
+        val steps=activity.put(panel(c=Color.rgb(234,250,242),p=10),0)
+        val count=prefs.getInt("steps$day",-1)
+        steps.put(label("قدم‌ها   👟",16),h=29)
+        steps.put(label(if(count<0)"＋ ثبت قدم" else fmt(count)+" از "+fmt(g[5])+"  ·  "+fmt(count*100/g[5])+"٪",14,colors[5]),h=30)
+        steps.put(bar(colors[5],count/g[5]),h=7,gap=6)
+        steps.setOnClickListener{stepDialog(count)}
+        val workout=activity.put(panel(c=Color.rgb(235,245,255),p=10),0,gap=10)
+        workout.put(label("تمرین   🏋️",16),h=31)
+        workout.put(label("بدون برنامه",14,gray),h=41)
+        val body=put(card(),gap=12)
+        body.put(label("ترکیب بدن",19,center=false),h=32)
+        val m=db.latest(day)
+        if(m==null){
+            body.put(label("ورود فایل ترازو از تنظیمات  ‹",14,gray,center=false),h=48).setOnClickListener{settings()}
+        }else{
+            body.put(label("وزن "+fmt(m.kg)+" کیلوگرم  ·  "+date(m.day,"d MMMM yyyy"),14,gray,center=false),h=30)
+            val row=body.put(panel(true),gap=8)
+            listOf("چربی بدن" to m.fat,"توده بدون چربی" to 100-m.fat).forEachIndexed{i,(name,value)->
+                val c=if(i==0)orange else colors[4]
+                val cell=row.put(panel(c=tint(c),p=8),0,gap=i*8)
+                cell.put(label(name,14),h=25)
+                cell.put(label(fmt(value)+"٪",23,c),h=36)
+            }
+        }
+    }
+    fun LinearLayout.details(all:List<Entry>,today:List<Entry>,s:List<Double>){
+        val g=goals
+        val selectors=put(panel(true),gap=12)
+        for(i in 0..4){
+            val col=selectors.put(card(p=5),0,gap=if(i==0)0 else 5)
+            if(metric==i)col.background=shape(Color.rgb(250,252,255),16).apply{setStroke(dp(1),this@MainActivity.colors[i]);setColor(lightShade(this@MainActivity.colors[i]))}
+            col.put(label(symbols[i],21),h=30)
+            col.put(label(names[i],12),h=22)
+            col.put(label(fmt(s[i]),17),h=27)
+            col.put(label("از "+fmt(g[i]),12,gray),h=22)
+            col.put(bar(colors[i],s[i]/g[i]),h=6,gap=5)
+            col.setOnClickListener{metric=i;render()}
+        }
+        val i=metric
+        val c=colors[i]
+        val unit=if(i==0)" کالری" else " گرم"
+        val chart=put(card(p=10),gap=14)
+        val heading=chart.put(panel(true))
+        heading.put(label(names[i]+" هفتگی",17,center=false),0,34)
+        heading.put(label("هدف "+fmt(g[i])+unit,13,c).apply{background=shape(tint(c))},0,32)
+        val values=days.map{d->all.filter{it.day==d}.takeIf{it.isNotEmpty()}?.sumOf{it.totals[i]}}
+        val top=max(g[i],values.filterNotNull().maxOrNull()?:0.0)
+        val plot=chart.put(FrameLayout(this@MainActivity),h=164,gap=8)
+        val columns=panel(true)
+        plot.addView(columns,FrameLayout.LayoutParams(-1,-1))
+        days.forEachIndexed{j,d->
+            val column=columns.put(panel(),0,-1)
+            column.gravity=Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            val v=values[j]
+            column.put(label(v?.let{fmt(it)}?:"—",12,if(day==d)c else gray),h=24)
+            column.put(View(this@MainActivity).apply{background=shape(if(v==null)light else if(day==d)c else tint(c,95),9)},28,max(2,((v?:0.0)*108/top).roundToInt()))
+            column.put(label(date(d,"EEEE"),11,if(day==d)c else ink),h=26)
+            column.setOnClickListener{choose(d)}
+        }
+        plot.addView(object:View(this@MainActivity){
+            override fun onDraw(canvas:Canvas){
+                val y=height-dp(26)-dp(108)*(g[i]/top).toFloat()
+                canvas.drawLine(0f,y,width.toFloat(),y,Paint(1).apply{color=c;strokeWidth=dp(1).toFloat();pathEffect=DashPathEffect(floatArrayOf(14f,10f),0f)})
+            }
+        },FrameLayout.LayoutParams(-1,-1))
+        val summary=put(panel(true,tint(c),8),gap=12)
+        val delta=g[i]-s[i]
+        listOf((if(delta<0)"بیشتر از هدف" else "باقی‌مانده تا هدف") to abs(delta),"مصرف روز" to s[i]).forEach{(n,v)->
+            val box=summary.put(panel(),0)
+            box.put(label(fmt(v)+unit,17,c),h=30)
+            box.put(label(n,13,gray),h=23)
+        }
+        calendar()
+        val list=put(card(),gap=5)
+        list.put(label("غذاهای روز   ·   "+fmt(today.size)+" مورد",17,center=false),h=32)
+        if(today.isEmpty())list.put(label("برای ثبت اولین غذا، روی «غذا ＋» بزنید",14,gray,false),h=58).setOnClickListener{search()}
+        today.forEach{e->
+            list.put(View(this@MainActivity).apply{setBackgroundColor(light)},h=1)
+            val row=list.put(panel(true),h=55)
+            row.put(label(e.time.map{if(it.isDigit())'۰'+it.digitToInt() else it}.joinToString(""),12,gray),43)
+            row.put(label(e.food.name,14),0)
+            row.put(label(fmt(e.qty)+" "+e.unit,12,gray),0)
+            row.put(label(fmt(e.totals[i])+unit,13,c).apply{background=shape(tint(c))},0,32)
+            row.setOnClickListener{edit(e)}
+        }
+    }
+    fun lightShade(c:Int)=Color.rgb(232+Color.red(c)/12,232+Color.green(c)/12,232+Color.blue(c)/12)
+    fun message(s:String)=Toast.makeText(this,s,Toast.LENGTH_SHORT).show()
+    fun sheet(title:String,content:LinearLayout.(Dialog)->Unit){
+        val dialog=Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val box=panel(p=18)
+        val head=box.put(panel(true))
+        head.put(label(title,21,center=false),0,48)
+        head.put(label("×",24,gray),48,48).setOnClickListener{dialog.dismiss()}
+        box.content(dialog)
+        dialog.setContentView(ScrollView(this).apply{addView(box)})
+        dialog.window!!.apply{
+            setBackgroundDrawable(shape(white,24))
+            setGravity(Gravity.BOTTOM)
+            setLayout(-1,-2)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+        dialog.show()
+    }
+    fun LinearLayout.field(hintText:String,value:String="",numeric:Boolean=true)=put(EditText(this@MainActivity).apply{
+        typeface=font;textSize=16f;hint=hintText;setText(value);setTextColor(ink);setHintTextColor(gray)
+        setSingleLine()
+        if(numeric){
+            setRawInputType(InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+        }
+        background=shape(light,13)
+        setPadding(dp(12),0,dp(12),0)
+    },h=52,gap=7)
+    fun EditText.watch(fn:()->Unit){
+        addTextChangedListener(object:TextWatcher{
+            override fun afterTextChanged(s:Editable?)=fn()
+            override fun beforeTextChanged(s:CharSequence?,a:Int,b:Int,c:Int){}
+            override fun onTextChanged(s:CharSequence?,a:Int,b:Int,c:Int){}
+        })
+    }
+    fun EditText.value()=number(text.toString())
+    fun stepDialog(count:Int)=sheet("قدم‌های "+date(day,"d MMMM")){dialog->
+        val input=field("تعداد قدم",if(count<0)"" else count.toString())
+        put(action("ذخیره"){
+            val n=input.value()
+            if(n==null || n%1!=0.0)message("تعداد قدم را صحیح وارد کنید")
+            else{prefs.edit().putInt("steps$day",n.toInt()).apply();dialog.dismiss();render()}
+        },h=52,gap=12)
+    }
+    fun settings()=sheet("هدف‌های روزانه"){dialog->
+        val fields=goals.mapIndexed{i,v->
+            put(label(names[i]+if(i in 1..4)" (گرم)" else "",14,center=false),h=25,gap=6)
+            field(names[i],v.toString().removeSuffix(".0"))
+        }
+        put(action("ذخیره هدف‌ها"){
+            val values=fields.map{it.value()?:0.0}
+            if(values.any{it<0.1})message("هدف‌ها باید مثبت باشند")
+            else{
+                val editor=prefs.edit()
+                values.forEachIndexed{i,v->editor.putFloat("g$i",v.toFloat())}
+                editor.apply();dialog.dismiss();render()
+            }
+        },h=52,gap=16)
+        put(label("ورود فایل CSV ترازو",15,orange),h=52).setOnClickListener{
+            dialog.dismiss()
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},11)
+        }
+    }
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
+        super.onActivityResult(requestCode,resultCode,data)
+        val uri=data?.data?:return
+        if(requestCode!=11 || resultCode!=RESULT_OK)return
+        Thread{
+            val result=runCatching{contentResolver.openInputStream(uri)!!.bufferedReader().useLines{db.importScale(it)}}
+            runOnUiThread{
+                if(!isDestroyed){
+                    result.onSuccess{message(fmt(it)+" اندازه‌گیری خوانده شد");render()}
+                        .onFailure{message("فایل ترازو خوانده نشد. قالب تاریخ، وزن و درصد چربی را بررسی کنید.")}
+                }
+            }
+        }.start()
+    }
+    fun customFoods()=prefs.getStringSet("custom",emptySet()).orEmpty().map{line->
+        Food(line.substringBefore('|'),line.substringAfter('|').split(',').map(String::toDouble))
+    }
+    fun search()=sheet("ثبت غذا"){dialog->
+        val query=field("جست‌وجوی غذا",numeric=false)
+        put(label("＋ تعریف غذای جدید",15,orange),h=50).setOnClickListener{dialog.dismiss();custom()}
+        val list=put(panel())
+        val catalog=customFoods()+foods
+        fun key(s:String)=s.replace('ي','ی').replace('ك','ک').replace(" ","").replace("‌","")
+        fun refresh(){
+            list.removeAllViews()
+            catalog.filter{key(it.name).contains(key(query.text.toString()))}.forEach{food->
+                val row=list.put(panel(true),h=51)
+                row.put(label(food.name,15,center=false),0)
+                row.put(label(fmt(food.values.first())+" کالری در ۱۰۰ گرم",12,gray),0)
+                row.setOnClickListener{
+                    dialog.dismiss()
+                    edit(Entry(0,day,LocalTime.now().withSecond(0).withNano(0).toString(),food,100.0,false))
+                }
+            }
+            if(list.childCount==0)list.put(label("غذایی پیدا نشد",14,gray),h=48)
+        }
+        query.watch{refresh()};refresh()
+    }
+    fun custom()=sheet("غذای جدید"){dialog->
+        val name=field("نام غذا",numeric=false)
+        put(label("ارزش غذایی در ۱۰۰ گرم",15,center=false),h=40)
+        val fields=names.take(5).map{field(it)}
+        put(action("ذخیره و تعیین مقدار"){
+            val title=name.text.toString().trim()
+            val values=fields.mapNotNull{it.value()}
+            if(title.isBlank() || '|' in title || values.size!=5 || values.drop(1).any{it>100})
+                message("نام و هر پنج مقدار را بررسی کنید")
+            else{
+                val catalog=prefs.getStringSet("custom",emptySet()).orEmpty().toMutableSet()
+                catalog.removeAll{it.substringBefore('|')==title}
+                catalog.add(title+"|"+values.joinToString(","))
+                prefs.edit().putStringSet("custom",catalog).apply()
+                dialog.dismiss()
+                edit(Entry(0,day,LocalTime.now().toString().take(5),Food(title,values),100.0,false))
+            }
+        },h=52,gap=14)
+    }
+    fun edit(e:Entry)=sheet(e.food.name){dialog->
+        var record=e
+        val whenRow=put(panel(true))
+        val dateLabel=whenRow.put(label(date(e.day),14),0,48)
+        fun shift(n:Long){
+            record=record.copy(day=record.day.plusDays(n))
+            dateLabel.text=date(record.day)
+        }
+        whenRow.put(label("روز قبل",12,orange),55,48).setOnClickListener{shift(-1)}
+        whenRow.put(label("روز بعد",12,orange),55,48).setOnClickListener{shift(1)}
+        val clock=put(label("ساعت  "+e.time,16,colors[1]),h=48)
+        clock.setOnClickListener{
+            val time=LocalTime.parse(record.time)
+            TimePickerDialog(this@MainActivity,{_,h,m->
+                record=record.copy(time=LocalTime.of(h,m).toString())
+                clock.text="ساعت  "+record.time
+            },time.hour,time.minute,true).show()
+        }
+        val qty=field("مقدار مصرف",e.qty.toString().removeSuffix(".0"))
+        val units=put(panel(true),gap=8)
+        val preview=put(panel(c=light,p=12),gap=10)
+        fun update(){
+            preview.removeAllViews()
+            val totals=record.copy(qty=qty.value()?:0.0).totals
+            totals.forEachIndexed{i,v->
+                val row=preview.put(panel(true))
+                row.put(label(names[i],15,center=false),0,34)
+                row.put(label(fmt(v)+if(i==0)" کالری" else " گرم",16,colors[i]),0,34)
+            }
+        }
+        fun unitButtons(){
+            units.removeAllViews()
+            listOf("گرم",e.food.unit).distinct().forEachIndexed{i,u->
+                val active=record.serving==(i==1)
+                val title=if(i==0)u else u+" ("+fmt(e.food.size)+" گرم)"
+                units.put(label(title,14,if(active)orange else gray).apply{background=shape(if(active)tint(orange) else light)},0,48,i*6).setOnClickListener{
+                    if(!active){
+                        record=record.copy(serving=i==1)
+                        qty.setText(if(i==1)"1" else "100")
+                        unitButtons()
+                    }
+                }
+            }
+        }
+        unitButtons();qty.watch{update()};update()
+        put(action(if(e.id==0L)"ثبت غذا" else "ذخیره تغییرات"){
+            val n=qty.value()
+            if(n==null || n<0.01)message("مقدار مصرف را وارد کنید")
+            else{
+                db.save(record.copy(qty=n))
+                dialog.dismiss();choose(record.day);message("غذا ذخیره شد")
+            }
+        },h=54,gap=12)
+        if(e.id>0)put(label("حذف از این روز",15,Color.RED),h=50).setOnClickListener{
+            AlertDialog.Builder(this@MainActivity).setMessage("این وعده حذف شود؟").setNegativeButton("انصراف",null)
+                .setPositiveButton("حذف"){_,_->
+                    db.writableDatabase.delete("meals","id=?",arrayOf(e.id.toString()))
+                    dialog.dismiss();render()
+                }.show()
+        }
+    }
+}

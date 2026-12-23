@@ -143,7 +143,7 @@ class MainActivity:Activity(){
             val safe=i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             v.setPadding(safe.left,safe.top,safe.right,safe.bottom);i
         }
-        val scroll=ScrollView(this)
+        val scroll=ScrollView(this).apply{id=android.R.id.custom}
         root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         val page=panel(p=16)
         scroll.addView(page)
@@ -493,6 +493,21 @@ class MainActivity:Activity(){
             row.put(label(e.food.name,14),0)
             row.put(label(fmt(e.qty)+" "+e.unit,12,gray),0)
             row.put(label(fmt(e.totals[i])+unit,13,c).apply{background=shape(tint(c))},0,32)
+            row.put(icon("trash",null,24).apply{
+                contentDescription="برای حذف "+e.food.name+" نگه دارید"
+                setOnClickListener{message("برای حذف، سطل را نگه دارید")}
+                setOnLongClickListener{
+                    val scroll=window.decorView.findViewById<ScrollView>(android.R.id.custom)
+                    val offset=scroll?.scrollY?:0
+                    if(db.writableDatabase.delete("meals","id=?",arrayOf(e.id.toString()))==1){
+                        render()
+                        val next=window.decorView.findViewById<ScrollView>(android.R.id.custom)
+                        next?.post{next.scrollTo(0,offset)}
+                        message(e.food.name+" حذف شد")
+                    }
+                    true
+                }
+            },48,48)
             row.setOnClickListener{edit(e)}
         }
     }

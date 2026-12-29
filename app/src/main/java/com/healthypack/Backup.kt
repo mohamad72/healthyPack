@@ -7,7 +7,8 @@ import java.time.LocalTime
 
 data class Snapshot(
     val meals:List<Entry>, val measurements:List<String>, val goals:List<Double>,
-    val steps:Map<String,Int>, val custom:Set<String>, val catalog:String
+    val steps:Map<String,Int>, val custom:Set<String>, val catalog:String, val healthSteps:Map<String,Long> = emptyMap(),
+    val workouts:Workouts = Workouts()
 ){
     fun encode():String {
         val records=JSONArray()
@@ -19,8 +20,8 @@ data class Snapshot(
         }
         return JSONObject().put("healthyPack",1).put("meals",records)
             .put("measurements",JSONArray(measurements)).put("goals",JSONArray(goals))
-            .put("steps",JSONObject(steps)).put("custom",JSONArray(custom))
-            .put("catalog",catalog).toString()
+            .put("healthSteps",JSONObject(healthSteps)).put("steps",JSONObject(steps)).put("custom",JSONArray(custom))
+            .put("workouts",workouts.json()).put("catalog",catalog).toString()
     }
     companion object {
         fun decode(text:String):Snapshot{
@@ -51,7 +52,13 @@ data class Snapshot(
             custom.forEach{readCustomFood(it)}
             val catalog=root.getString("catalog")
             if(catalog.isNotEmpty())parseCatalog(catalog)
-            return Snapshot(meals,raw,goals,steps,custom,catalog)
+            val history=root.optJSONObject("healthSteps")?:JSONObject()
+            val automatic=history.keys().asSequence().associate{key->
+                LocalDate.parse(key)
+                key to history.getLong(key).also{require(it>=0)}
+            }
+            return Snapshot(meals,raw,goals,steps,custom,catalog,automatic,
+                if(root.has("workouts"))Workouts.read(root.getJSONObject("workouts")) else Workouts())
         }
     }
 }

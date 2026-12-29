@@ -5,6 +5,7 @@ import android.database.sqlite.*
 import java.time.LocalDate
 
 data class Entry(val id:Long,val day:LocalDate,val time:String,val food:Food,val qty:Double,val serving:Boolean){
+    val reportDay=trackingDay(day.atTime(java.time.LocalTime.parse(time)))
     val totals=food.portion(qty * if(serving) food.size else 1.0)
     val unit=if(serving) food.unit else food.baseUnit
 }
@@ -33,16 +34,33 @@ class Diary(context:Context):SQLiteOpenHelper(context,"diary.db",null,2){
             put("size",e.food.size); put("qty",e.qty); put("serving",e.serving)
         },SQLiteDatabase.CONFLICT_REPLACE).also { check(it != -1L) }
     }
-    fun entries(days:List<LocalDate>)=readableDatabase.rawQuery("SELECT * FROM meals WHERE day BETWEEN ? AND ? ORDER BY clock,id",
+    fun reportEntries(days:List<LocalDate>):List<Entry>{
+        val first=days.first()
+        val last=days.last()
+        return entries(listOf(first,last.plusDays(1))).filter{it.reportDay in first..last}
+    }
+    fun entries(days:List<LocalDate>)=readableDatabase.rawQuery("SELECT * FROM meals WHERE day BETWEEN ? AND ? ORDER BY day,clock,id",
         arrayOf(days.first().toString(),days.last().toString())).use { c ->
         buildList { while(c.moveToNext()) add(Entry(c.getLong(0),LocalDate.parse(c.getString(1)),c.getString(2),
             Food(c.getString(3),c.getString(4).split(',').map(String::toDouble),c.getString(5),c.getDouble(6),c.getString(9)),c.getDouble(7),c.getInt(8)==1)) }
     }
-    fun scaleRows(start:LocalDate,end:LocalDate)=readableDatabase.rawQuery("SELECT day,raw FROM measurements WHERE day BETWEEN ? AND ? ORDER BY day,stamp",arrayOf(start.toString(),end.toString())).use { c ->
-        buildMap { while(c.moveToNext()) put(LocalDate.parse(c.getString(0)),c.getString(1)) }
+    fun scaleRows(start:LocalDate,end:LocalDate)=readableDatabase.rawQuery("SELECT day,raw FROM measurements WHERE day BETWEEN ? AND ? ORDER BY day,stamp",arrayOf(start.toString(),end.plusDays(1).toString())).use { c ->
+        buildMap {
+            while(c.moveToNext()){
+                val raw=c.getString(1)
+                val d=trackingDay(scaleTime(raw))
+                if(d in start..end)put(d,raw)
+            }
+        }
     }
-    fun latest(day:LocalDate)=readableDatabase.rawQuery("SELECT raw FROM measurements WHERE day<=? ORDER BY day DESC,stamp DESC LIMIT 1",arrayOf(day.toString()))
-        .use{if(it.moveToFirst()) scale(it.getString(0)) else null}
+    fun latest(day:LocalDate)=readableDatabase.rawQuery("SELECT raw FROM measurements WHERE day<=? ORDER BY day DESC,stamp DESC",arrayOf(day.plusDays(1).toString()))
+        .use{c->
+            while(c.moveToNext()){
+                val raw=c.getString(0)
+                if(trackingDay(scaleTime(raw))<=day)return@use scale(raw)
+            }
+            null
+        }
     fun importScale(lines:Sequence<String>):Int {
         val db=writableDatabase
         db.beginTransaction()

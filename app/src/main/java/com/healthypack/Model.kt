@@ -28,12 +28,19 @@ val foods = listOf(
     Food("بادام",listOf(579.0,21.2,21.6,49.9,12.5)),
     Food("سیب زمینی آب‌پز",listOf(87.0,1.9,20.1,0.1,1.8))
 )
-data class Measurement(val day:LocalDate,val kg:Double,val fat:Double)
+data class Measurement(val day:LocalDate,val kg:Double,val fat:Double?)
+private val scaleFormat=DateTimeFormatter.ofPattern("MM-dd-uuuu HH:mm:ss").withResolverStyle(java.time.format.ResolverStyle.STRICT)
+fun scaleTime(line:String)=LocalDateTime.parse(line.substringBefore(',').trim().trim('"'),scaleFormat)
 fun scale(line:String):Measurement {
     val cells=line.split(',').map{it.trim().trim('"')}
-    val date=LocalDateTime.parse(cells[0],DateTimeFormatter.ofPattern("MM-dd-uuuu HH:mm:ss").withResolverStyle(java.time.format.ResolverStyle.STRICT))
-    return Measurement(date.toLocalDate(),cells[1].removeSuffix("kg").toDouble(),cells[2].removeSuffix("%").toDouble())
-        .also { require(it.kg in 1.0..700.0 && it.fat in 0.0..100.0) }
+    val date=scaleTime(line)
+    val kg=cells[1].removeSuffix("kg").toDouble()
+    val fat=when(cells[2].filterNot{it.isWhitespace()}){
+        "", "-", "--", "—" -> null
+        else -> cells[2].removeSuffix("%").toDouble()
+    }
+    require(kg in 1.0..700.0 && (fat==null || fat in 0.0..100.0))
+    return Measurement(date.toLocalDate(),kg,fat)
 }
 
 fun isScaleHeader(line:String):Boolean {
@@ -42,3 +49,11 @@ fun isScaleHeader(line:String):Boolean {
     }
     return columns.take(3)==listOf("date","weight","bodyfat(%)")
 }
+
+val dayStart = java.time.LocalTime.of(3,0)
+
+fun trackingDay(at:LocalDateTime=LocalDateTime.now()):LocalDate =
+    if(at.toLocalTime()<dayStart) at.toLocalDate().minusDays(1) else at.toLocalDate()
+
+fun calendarDay(report:LocalDate,clock:String):LocalDate =
+    if(java.time.LocalTime.parse(clock)<dayStart) report.plusDays(1) else report

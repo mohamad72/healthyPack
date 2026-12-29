@@ -39,7 +39,8 @@ class MainActivity:Activity(){
     val fa=Locale.forLanguageTag("fa-IR-u-ca-persian")
     fun date(d:LocalDate,pattern:String="EEEE، d MMMM yyyy")=
         android.icu.text.SimpleDateFormat(pattern,fa).format(java.util.Date.from(d.atTime(12,0).atZone(ZoneId.systemDefault()).toInstant()))
-    fun fmt(n:Number)=java.text.DecimalFormat("#,##0.#",java.text.DecimalFormatSymbols(fa)).format(n)
+    private val formatter=java.text.DecimalFormat("#,##0.#",java.text.DecimalFormatSymbols(fa))
+    fun fmt(n:Number)=formatter.format(n)
     fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     fun tint(c:Int,alpha:Int=24)=Color.argb(alpha,Color.red(c),Color.green(c),Color.blue(c))
     fun shape(c:Int,r:Int=18,end:Int=c)=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(c,end)).apply{cornerRadius=dp(r).toFloat()}
@@ -83,23 +84,51 @@ class MainActivity:Activity(){
     }
     fun action(s:String,fn:()->Unit)=label(s,15,white).apply{
         background=shape(orange,16,Color.parseColor("#FF5100"))
+        feedback()
         setOnClickListener{fn()}
     }
-    fun bar(c:Int,f:Double)=View(this).apply{
-        background=object:android.graphics.drawable.Drawable(){
-            val paint=Paint(1)
-            override fun draw(canvas:Canvas){
-                val rect=RectF(bounds)
-                paint.color=tint(gray,32)
-                canvas.drawRoundRect(rect,15f,15f,paint)
-                rect.right*=f.coerceIn(0.0,1.0).toFloat()
-                paint.color=c
-                canvas.drawRoundRect(rect,15f,15f,paint)
-            }
-            override fun setAlpha(a:Int){}
-            override fun setColorFilter(f:ColorFilter?){}
-            override fun getOpacity()=PixelFormat.TRANSLUCENT
+    private lateinit var pages:FrameLayout
+    private lateinit var tabs:TabStrip
+    private var activeTab=-1
+    private val navigation=Motion()
+    private val daily=Counters()
+    private val weekly=Counters()
+    private val stepsCount=Counters()
+    private val bodyStats=Counters()
+    internal val exerciseCount=Counters()
+    private var lastMetric=-1
+    private var lastDay:LocalDate?=null
+    private var mealRows=emptyMap<Long,Entry>()
+
+    private fun createShell(){
+        val root=panel(c=Color.rgb(251,252,254))
+        root.setOnApplyWindowInsetsListener{v,i->
+            val safe=i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            v.setPadding(safe.left,safe.top,safe.right,safe.bottom);i
         }
+        pages=FrameLayout(this)
+        root.addView(pages,LinearLayout.LayoutParams(-1,0,1f))
+        val dock=root.put(panel(true,p=16))
+        tabs=dock.put(TabStrip(this,tint(orange,36)).apply{
+            layoutDirection=View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(5),dp(5),dp(5),dp(5))
+            background=shape(white,40).apply{setStroke(dp(1),tint(gray,22))}
+            elevation=dp(1).toFloat()
+        },0,68)
+        listOf("home" to "امروز","bowl" to "تغذیه","gym" to "تمرین","trend" to "روند").forEachIndexed{i,(key,name)->
+            val tab=tabs.put(panel(),0,-1)
+            tab.put(icon(key,gray,23),h=29)
+            tab.put(label(name,14,gray),h=24)
+            tab.feedback()
+            tab.setOnClickListener{training=i==2;if(i==3)reportEnd=trackingDay();trends=i==3;nutrition=i==1;render()}
+        }
+        dock.put(label("🍌",28,white).apply{
+            background=shape(Color.rgb(255,154,22),40,Color.rgb(255,71,0))
+            elevation=dp(1).toFloat();contentDescription="ثبت غذا"
+            feedback()
+            setOnClickListener{search()}
+        },68,68,12)
+        setContentView(root)
     }
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
@@ -108,6 +137,7 @@ class MainActivity:Activity(){
             if(loaded!=null)runOnUiThread{if(imported.isEmpty())imported=loaded}
         }.start()
         state?.let{day=LocalDate.parse(it.getString("day"));training=it.getBoolean("training");nutrition=it.getBoolean("tab");metric=it.getInt("metric")}
+        createShell()
         render()
         window.insetsController?.setSystemBarsAppearance(24,24)
     }
@@ -118,6 +148,8 @@ class MainActivity:Activity(){
     private val readSteps="android.permission.health.READ_STEPS"
     private fun canReadSteps()=checkSelfPermission(readSteps)==android.content.pm.PackageManager.PERMISSION_GRANTED
     private var updateSteps:()->Unit={}
+    private var stepsRequest=0
+    private var lastSteps:Pair<LocalDate,Long>?=null
     private val rolloverHandler=android.os.Handler(android.os.Looper.getMainLooper())
     private var lastToday=trackingDay()
     private val rollover=object:Runnable{
@@ -160,14 +192,37 @@ class MainActivity:Activity(){
     }
     fun choose(d:LocalDate){day=d;render()}
     fun render(){
+        stepsRequest++
         updateSteps={}
-        val root=panel(c=Color.rgb(251,252,254))
-        root.setOnApplyWindowInsetsListener{v,i->
-            val safe=i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            v.setPadding(safe.left,safe.top,safe.right,safe.bottom);i
+        val nextTab=if(trends)3 else if(training)2 else if(nutrition)1 else 0
+        val previous=activeTab
+        val switching=previous!=nextTab
+        val old=pages.getChildAt(0)
+        val offset=if(switching)0 else old?.scrollY?:0
+        navigation.stop()
+        pages.overlay.clear()
+        if(switching){
+            activeTab=nextTab
+            tabs.select(nextTab)
+            for(i in 0 until tabs.childCount){
+                val tab=tabs.getChildAt(i) as LinearLayout
+                val color=if(i==nextTab)orange else gray
+                tab.isSelected=i==nextTab
+                (tab.getChildAt(0) as ImageView).setColorFilter(color)
+                (tab.getChildAt(1) as TextView).setTextColor(color)
+            }
+            daily.clear();weekly.clear();bodyStats.clear();stepsCount.clear();exerciseCount.clear()
+            mealRows=emptyMap()
+            lastMetric=-1
         }
-        val scroll=ScrollView(this).apply{id=android.R.id.custom}
-        root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        val scroll=object:ScrollView(this){
+            private var first=true
+            override fun onLayout(changed:Boolean,l:Int,t:Int,r:Int,b:Int){
+                super.onLayout(changed,l,t,r,b)
+                if(first && offset>0)scrollTo(0,offset)
+                first=false
+            }
+        }.apply{id=android.R.id.custom}
         val page=panel(p=16)
         scroll.addView(page)
         val head=page.put(panel(true))
@@ -190,17 +245,33 @@ class MainActivity:Activity(){
         val today=records.filter{it.reportDay==day}
         val sums=List(5){i->today.sumOf{it.totals[i]}}
         if(trends) page.trendsPage() else if(training) workoutPage(page) else if(nutrition) page.details(records,today,sums) else page.dashboard(sums)
-        val dock=root.put(panel(true,p=16))
-        val nav=dock.put(panel(true,white,5,40,6),0,68)
-        listOf("home" to "امروز","bowl" to "تغذیه","gym" to "تمرین","trend" to "روند").forEachIndexed{i,(icon,name)->
-            val active=i==if(trends)3 else if(training)2 else if(nutrition)1 else 0
-            val tab=nav.put(panel(c=if(active)tint(orange,36) else white,r=40),0,-1)
-            tab.put(icon(icon,if(active)orange else gray,23),h=29)
-            tab.put(label(name,14,if(active)orange else gray),h=24)
-            tab.setOnClickListener{training=i==2;if(i==3)reportEnd=trackingDay();trends=i==3;nutrition=i==1;render()}
+        lastDay=day
+        pages.removeAllViews()
+        pages.addView(scroll)
+        if(switching && old!=null && android.animation.ValueAnimator.areAnimatorsEnabled()){
+            // Keep the outgoing page visual only. It can't receive taps or take focus.
+            pages.overlay.add(old)
+            val direction=if(nextTab>previous)-1 else 1
+            val distance=dp(32)*direction
+            val oldAlpha=old.alpha
+            navigation.play(pages,270){t->
+                old.alpha=oldAlpha*(1f-2*t).coerceAtLeast(0f)
+                old.translationX=-distance*t
+                scroll.translationX=distance*(1f-t)
+                scroll.alpha=t
+                if(t==1f)pages.overlay.clear()
+            }
+        }else if(previous<0){
+            // Even an empty day gets a short entrance. No timer gates the data or taps.
+            val rise=dp(14)
+            Motion().play(page,500){t->
+                for(i in 0 until page.childCount){
+                    val delay=.28f*i/page.childCount
+                    val f=((t-delay)/(1f-delay)).coerceIn(0f,1f)
+                    page.getChildAt(i).apply{alpha=f;translationY=rise*(1-f)}
+                }
+            }
         }
-        dock.put(label("🍌",28).apply{setTextColor(white);setOnClickListener{search()}}.apply{background=shape(Color.rgb(255,154,22),40,Color.rgb(255,71,0));elevation=dp(1).toFloat();contentDescription="ثبت غذا"},68,68,12)
-        setContentView(root)
     }
     fun LinearLayout.calendar(){
         val controls=put(panel(true),gap=4)
@@ -215,6 +286,8 @@ class MainActivity:Activity(){
             val c=if(active)white else ink
             box.put(label(date(d,"EEEE"),10,c),h=21)
             box.put(label(date(d,"d"),18,c),h=27)
+            if(active && lastDay!=null && lastDay!=day)box.enter(y=dp(4).toFloat(),millis=180)
+            cell.feedback()
             cell.setOnClickListener{choose(d)}
         }
     }
@@ -238,19 +311,28 @@ class MainActivity:Activity(){
         var focus=reportEnd
         var refreshSteps:()->Unit={}
         val details=put(card(),gap=10)
+        val readings=mutableMapOf<Int,Counters>()
         fun showValues(){
             details.removeAllViews()
             details.put(label(date(focus),15,center=false),h=32)
             selectedLines.forEach{i->
                 val row=details.put(panel(true))
                 row.put(label(trendNames[i],14,lineColors[i],center=false),0,35)
-                val value=if(i!=19)data[focus]?.get(i)?.let{fmt(it)}?:"—" else when{
-                    focus in trained->"تمرین کردم"
-                    trainingBook.active(focus)==null->"بدون برنامه"
-                    trainingBook.active(focus)?.on(focus)?.isEmpty()==true->"استراحت"
-                    else->"ثبت نشده"
-                }
-                row.put(label(value,16,lineColors[i]),100,35)
+                val value=row.put(label("—",16,lineColors[i]),100,35)
+                val n=data[focus]?.get(i)
+                if(i==19){
+                    value.text=when{
+                        focus in trained->"تمرین کردم"
+                        trainingBook.active(focus)==null->"بدون برنامه"
+                        trainingBook.active(focus)?.on(focus)?.isEmpty()==true->"استراحت"
+                        else->"ثبت نشده"
+                    }
+                }else if(n!=null){
+                    val target=doubleArrayOf(n)
+                    readings.getOrPut(i){Counters()}.update(value,target,260,target){v->
+                        value.display(fmt(if(i==13)v[0].roundToLong() else v[0]))
+                    }
+                }else readings.remove(i)?.clear()
             }
         }
         val display=chart.put(object:View(this@MainActivity){
@@ -262,6 +344,30 @@ class MainActivity:Activity(){
             private val stride get()=width/10f
             private val limit get()=stride*36525
             private var loading=false
+            private val traces=mutableMapOf<Int,Motion>()
+            private val progress=mutableMapOf<Int,Float>()
+            private val focusMotion=Motion()
+            private val chartView=this
+            private var focusOffset=0f
+
+            fun reveal(i:Int){
+                if(i !in selectedLines){
+                    traces.remove(i)?.stop()
+                    progress.remove(i)
+                }else if(i !in progress && (0L..9L).any{data[reportEnd.minusDays(it)]?.get(i)!=null}){
+                    traces.getOrPut(i){Motion()}.play(this,500){t->
+                        progress[i]=t
+                        invalidate()
+                    }
+                }
+                invalidate()
+            }
+            private fun finishDrawing(){
+                traces.forEach{(i,motion)->motion.stop();progress[i]=1f}
+                focusMotion.stop()
+                focusOffset=0f
+                invalidate()
+            }
             private val settled=Runnable{
                 if(focus !in reportEnd.minusDays(9)..reportEnd)focus=reportEnd
                 showValues()
@@ -291,8 +397,11 @@ class MainActivity:Activity(){
                         if(isAttachedToWindow){
                             chunk.forEach{(d,v)->data[d]?.get(13)?.let{v[13]=it};data[d]=v}
                             preload()
+                            if(fling.isFinished){
+                                selectedLines.forEach{reveal(it)}
+                                showValues()
+                            }
                             invalidate()
-                            if(fling.isFinished)showValues()
                         }
                     }
                 }.start()
@@ -313,8 +422,12 @@ class MainActivity:Activity(){
                 if(w>0)moveTo((today.toEpochDay()-reportEnd.toEpochDay())*stride,true)
             }
             fun returnToday(){
+                finishDrawing()
                 fling.forceFinished(true)
                 focus=today
+                if(!android.animation.ValueAnimator.areAnimatorsEnabled() || offset<1f){
+                    moveTo(0f,true);showValues();return
+                }
                 fling.startScroll(offset.roundToInt(),0,-offset.roundToInt(),0,350)
                 postInvalidateOnAnimation()
             }
@@ -324,6 +437,7 @@ class MainActivity:Activity(){
                     return true
                 }
                 override fun onScroll(e1:MotionEvent?,e2:MotionEvent,dx:Float,dy:Float):Boolean{
+                    finishDrawing()
                     parent.requestDisallowInterceptTouchEvent(true)
                     moveTo(offset-dx)
                     return true
@@ -334,7 +448,13 @@ class MainActivity:Activity(){
                     return true
                 }
                 override fun onSingleTapUp(e:MotionEvent):Boolean{
-                    focus=today.minusDays(floor((offset+width-e.x)/stride).toLong().coerceAtLeast(0))
+                    val next=today.minusDays(floor((offset+width-e.x)/stride).toLong().coerceAtLeast(0))
+                    val distance=focusOffset+(focus.toEpochDay()-next.toEpochDay())*stride
+                    focus=next
+                    focusMotion.play(chartView,190){t->
+                        focusOffset=distance*(1-t)
+                        invalidate()
+                    }
                     showValues();invalidate();performClick()
                     return true
                 }
@@ -369,7 +489,7 @@ class MainActivity:Activity(){
                     if(d>today)return@forEachIndexed
                     if(d==focus){
                         p.color=tint(orange,25)
-                        canvas.drawRoundRect(x(j)-stride*.45f,0f,x(j)+stride*.45f,height.toFloat(),15f,15f,p)
+                        canvas.drawRoundRect(x(j)+focusOffset-stride*.45f,0f,x(j)+focusOffset+stride*.45f,height.toFloat(),15f,15f,p)
                     }
                     p.color=if(d==focus)orange else gray
                     canvas.drawText(labels.getOrPut(d){date(d,"d")},x(j),height-dp(10).toFloat(),p)
@@ -383,18 +503,24 @@ class MainActivity:Activity(){
                     val low=if(i==19)0.0 else valid.minOrNull()!!
                     val high=if(i==19)1.0 else valid.maxOrNull()!!
                     p.color=lineColors[i];p.strokeWidth=dp(2).toFloat()
+                    val t=progress[i]?:1f
+                    canvas.save()
+                    if(i!=19 && valid.size>1 && t<1f)canvas.clipRect(0f,0f,width*t,height.toFloat())
                     var last:Float?=null
                     series.forEachIndexed{j,v->
                         if(v==null)last=null else{
-                            val y=if(low==high)(top+bottom)/2 else bottom-((v-low)/(high-low)).coerceIn(0.0,1.0).toFloat()*(bottom-top)
+                            val level=if(low==high)(top+bottom)/2 else bottom-((v-low)/(high-low)).coerceIn(0.0,1.0).toFloat()*(bottom-top)
+                            val y=if(i==19)bottom+(level-bottom)*t else level
                             if(i==19){
                                 p.color=if(v==1.0)lineColors[i] else gray
                                 canvas.drawRoundRect(x(j)-stride*.22f,y-3f,x(j)+stride*.22f,bottom+3f,6f,6f,p)
                             }else last?.let{canvas.drawLine(x(j-1),it,x(j),y,p)}
-                            canvas.drawCircle(x(j),y,dp(if(dates[j]==focus)5 else 3).toFloat(),p)
+                            val size=dp(if(dates[j]==focus)5 else 3).toFloat()
+                            canvas.drawCircle(x(j),y,if(valid.size==1)size*t else size,p)
                             last=y
                         }
                     }
+                    canvas.restore()
                 }
                 if(!visible && !loading){
                     p.color=gray
@@ -420,7 +546,10 @@ class MainActivity:Activity(){
                     style()
                     chip.setOnClickListener{
                         if(!selectedLines.add(i))selectedLines.remove(i)
-                        style();display.invalidate();showValues();refreshSteps()
+                        style()
+                        chip.enter(y=dp(3).toFloat(),millis=145)
+                        display.reveal(i)
+                        showValues();refreshSteps()
                     }
                 }
             }
@@ -438,24 +567,32 @@ class MainActivity:Activity(){
                 val request=AggregateRecordsRequest.Builder<Long>(range).addAggregationType(type).build()
                 try{manager.aggregate(request,mainExecutor,object:OutcomeReceiver<AggregateRecordsResponse<Long>,HealthConnectException>{
                     override fun onResult(result:AggregateRecordsResponse<Long>){
-                        result.get(type)?.let{data.getOrPut(d){arrayOfNulls(trendNames.size)}[13]=it.toDouble();display.invalidate();if(d==focus)showValues()}
+                        if(!display.isAttachedToWindow)return
+                        result.get(type)?.let{data.getOrPut(d){arrayOfNulls(trendNames.size)}[13]=it.toDouble();display.reveal(13);if(d==focus)showValues()}
                     }
                     override fun onError(error:HealthConnectException){fetchedSteps.remove(d)}
                 })}catch(_:RuntimeException){}
             }
         }
     }
+    // Keep consumption and targets on the same timeline on both nutrition screens.
+    private fun animateNutrition(view:View,s:List<Double>,g:List<Double>,draw:(DoubleArray)->Unit){
+        val target=(s+g.take(5)).toDoubleArray()
+        val initial=target.copyOf().apply{fill(0.0,0,5)}
+        daily.update(view,target,500,initial,draw)
+    }
+
     fun LinearLayout.dashboard(s:List<Double>){
         calendar()
         val g=goals
         val hero=put(panel(true,p=12),h=148,gap=5)
         hero.background=shape(Color.rgb(255,164,45),23,Color.rgb(255,74,0))
-        val remaining=g[0]-s[0]
         val side=hero.put(panel(),92)
-        side.put(label(fmt(abs(remaining)),28,white),h=43)
+        val left=side.put(label("",28,white),h=43)
         side.put(label("کالری",15,white),h=24)
-        side.put(label(if(remaining<0)"اضافه" else "باقی‌مانده",15,white),h=25)
+        val status=side.put(label("",15,white),h=25)
         val gauge=hero.put(object:FrameLayout(this@MainActivity){
+            var fraction=0f
             val paint=Paint(1).apply{style=Paint.Style.STROKE;strokeCap=Paint.Cap.ROUND}
             init{setWillNotDraw(false)}
             override fun onDraw(canvas:Canvas){
@@ -467,7 +604,7 @@ class MainActivity:Activity(){
                 paint.color=tint(white,90)
                 canvas.drawArc(arc,180f,180f,false,paint)
                 paint.color=white
-                val angle=180f*(s[0]/g[0]).coerceAtMost(1.0).toFloat()
+                val angle=180f*fraction
                 canvas.drawArc(arc,180f,angle,false,paint)
                 val a=Math.toRadians(angle.toDouble())
                 paint.strokeWidth=dp(4).toFloat()
@@ -476,9 +613,10 @@ class MainActivity:Activity(){
         },0,-1)
         val center=panel()
         center.put(label("♨",21,white),h=22)
-        center.put(label(fmt(s[0]),30,white),h=39)
-        center.put(label("از "+fmt(g[0])+" کالری",13,white),h=23)
+        val consumed=center.put(label("",30,white),h=39)
+        val target=center.put(label("",13,white),h=23)
         gauge.addView(center,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM).apply{setMargins(dp(28),0,dp(28),0)})
+        val metrics=mutableListOf<(DoubleArray)->Unit>()
         listOf(listOf(2,1),listOf(4,3)).forEach{pair->
             val row=put(panel(true),gap=12)
             pair.forEachIndexed{j,i->
@@ -486,16 +624,31 @@ class MainActivity:Activity(){
                 val line=box.put(panel(true))
                 val values=line.put(panel(),0)
                 values.put(label(names[i],15,center=false),h=24)
-                values.put(label(fmt(s[i])+" از "+fmt(g[i])+" گرم",13,gray,center=false),h=23)
+                val value=values.put(label("",13,gray,center=false),h=23)
                 line.put(label(symbols[i],21).apply{background=shape(tint(colors[i]),22)},38,38,3)
                 val progress=box.put(panel(true),gap=3)
-                val f=s[i]/g[i]
-                val delta=g[i]-s[i]
-                val amount=fmt(kotlin.math.abs(delta)) + if(delta<0) " گرم اضافه" else " گرم مانده"
-                progress.put(label(amount,12,colors[i]),68,20)
-                progress.put(bar(colors[i],f),0,7,5)
+                val amount=progress.put(label("",12,colors[i]),68,20)
+                val meter=progress.put(Meter(this@MainActivity,colors[i]),0,7,5)
+                metrics.add{v->
+                    val goal=v[i+5]
+                    val delta=goal-v[i]
+                    value.display(fmt(v[i])+" از "+fmt(goal)+" گرم")
+                    amount.display(fmt(abs(delta))+if(delta<0)" گرم اضافه" else " گرم مانده")
+                    meter.fraction=v[i]/goal
+                }
+                box.feedback()
                 box.setOnClickListener{metric=i;nutrition=true;trends=false;render()}
             }
+        }
+        animateNutrition(this,s,g){v->
+            val delta=v[5]-v[0]
+            left.display(fmt(abs(delta)))
+            status.display(if(delta<0)"اضافه" else "باقی‌مانده")
+            consumed.display(fmt(v[0]))
+            target.display("از "+fmt(v[5])+" کالری")
+            gauge.fraction=(v[0]/v[5]).coerceIn(0.0,1.0).toFloat()
+            gauge.invalidate()
+            metrics.forEach{it(v)}
         }
         val activity=put(panel(true),gap=12)
         val steps=activity.put(panel(c=Color.rgb(234,250,242),p=10),0)
@@ -503,18 +656,25 @@ class MainActivity:Activity(){
         val manual=prefs.getInt("steps$selected",-1)
         val heading=steps.put(label("قدم‌ها   👟",16),h=29)
         val total=steps.put(label("",14,colors[5]),h=30)
-        val progress=steps.put(bar(colors[5],0.0),h=7,gap=6)
+        val progress=steps.put(Meter(this@MainActivity,colors[5]),h=7,gap=6)
         fun showCount(auto:Long?,status:String){
             val saved=prefs.getLong("healthSteps$selected",-1)
             val n=auto?:saved.takeIf{it>=0}?:manual.toLong()
             heading.text=if(auto!=null)"قدم‌ها · خودکار" else if(saved>=0)"قدم‌ها · پشتیبان" else if(manual>=0)"قدم‌ها · دستی" else "قدم‌ها   👟"
-            total.text=if(n<0)status else fmt(n)+" از "+fmt(g[5])+"  ·  "+fmt(n*100.0/g[5])+"٪"
-            progress.background=bar(colors[5],n/g[5]).background
+            if(n<0){
+                stepsCount.clear()
+                total.display(status)
+                progress.fraction=0.0
+            }else stepsCount.update(steps,doubleArrayOf(n.toDouble()),500){v->
+                val count=v[0].roundToLong()
+                total.display(fmt(count)+" از "+fmt(g[5])+"  ·  "+fmt(count*100.0/g[5])+"٪")
+                progress.fraction=count/g[5]
+            }
         }
         steps.setOnClickListener{connectSteps(manual)}
-        var generation=0
+        if(canReadSteps())lastSteps?.takeIf{it.first==selected}?.let{showCount(it.second,"")}
         updateSteps=refresh@{
-            val token=++generation
+            val token=++stepsRequest
             if(!canReadSteps()){showCount(null,"اتصال قدم‌شمار");return@refresh}
             val manager=getSystemService(HealthConnectManager::class.java)
             if(manager==null){showCount(null,"سرویس در دسترس نیست");return@refresh}
@@ -526,10 +686,13 @@ class MainActivity:Activity(){
             try{
                 manager.aggregate(request,mainExecutor,object:OutcomeReceiver<AggregateRecordsResponse<Long>,HealthConnectException>{
                     override fun onResult(result:AggregateRecordsResponse<Long>){
-                        if(token==generation && canReadSteps())showCount(result.get(type),"داده‌ای ثبت نشده")
+                        if(token!=stepsRequest || isDestroyed || !canReadSteps())return
+                        val count=result.get(type)
+                        lastSteps=count?.let{selected to it}
+                        showCount(count,"داده‌ای ثبت نشده")
                     }
                     override fun onError(error:HealthConnectException){
-                        if(token==generation)showCount(null,"خطا در خواندن قدم‌ها")
+                        if(token==stepsRequest && !isDestroyed)showCount(null,"خطا در خواندن قدم‌ها")
                     }
                 })
             }catch(e:RuntimeException){showCount(null,"خطا در اتصال")}
@@ -539,42 +702,68 @@ class MainActivity:Activity(){
         workout.put(label("تمرین   🏋️",16),h=31)
         val book=workouts()
         val moves=book.active(day)?.on(day)
-        val status=when{
-            moves==null->"بدون برنامه"
-            moves.isEmpty()->"روز استراحت"
-            else->fmt(book.logs.count{it.day==day})+" از "+fmt(moves.size)+" حرکت"
+        val workoutStatus=workout.put(label("",14,gray),h=41)
+        if(moves.isNullOrEmpty()){
+            exerciseCount.clear()
+            workoutStatus.text=if(moves==null)"بدون برنامه" else "روز استراحت"
+        }else{
+            val done=book.logs.count{it.day==day}
+            exerciseCount.update(workout,doubleArrayOf(done.toDouble()),500){v->
+                workoutStatus.display(fmt(v[0].roundToInt())+" از "+fmt(moves.size)+" حرکت")
+            }
         }
-        workout.put(label(status,14,gray),h=41)
+        steps.feedback()
+        workout.feedback()
         workout.setOnClickListener{training=true;render()}
         val body=put(card(),gap=12)
         body.put(label("ترکیب بدن",19,center=false),h=32)
         val m=db.latest(day)
         if(m==null){
+            bodyStats.clear()
             body.put(label("ورود فایل ترازو از تنظیمات  ‹",14,gray,center=false),h=48).setOnClickListener{settings()}
         }else{
-            body.put(label("وزن "+fmt(m.kg)+" کیلوگرم  ·  "+date(m.day,"d MMMM yyyy"),14,gray,center=false),h=30)
+            val weight=body.put(label("",14,gray,center=false),h=30)
+            val stamp=date(m.day,"d MMMM yyyy")
+            val percentages=mutableListOf<TextView>()
             val row=body.put(panel(true),gap=8)
             listOf("چربی بدن" to m.fat,"توده بدون چربی" to m.fat?.let{100-it}).forEachIndexed{i,(name,value)->
                 val c=if(i==0)orange else colors[4]
                 val cell=row.put(panel(c=tint(c),p=8),0,gap=i*8)
                 cell.contentDescription=name+" "+(value?.let{fmt(it)+" درصد"}?:"ثبت نشده")
                 cell.put(icon(if(i==0)"fat" else "meat",null,47),h=52)
-                cell.put(label(value?.let{fmt(it)+"٪"}?:"—",23,c),h=36)
+                percentages.add(cell.put(label("—",23,c),h=36))
+            }
+            val readings=listOfNotNull(m.kg,m.fat).toDoubleArray()
+            bodyStats.update(body,readings,380,readings){v->
+                weight.display("وزن "+fmt(v[0])+" کیلوگرم  ·  "+stamp)
+                if(v.size==2){
+                    percentages[0].display(fmt(v[1])+"٪")
+                    percentages[1].display(fmt(100-v[1])+"٪")
+                }
             }
         }
     }
     fun LinearLayout.details(all:List<Entry>,today:List<Entry>,s:List<Double>){
         val g=goals
         val selectors=put(panel(true),gap=12)
+        val metrics=mutableListOf<(DoubleArray)->Unit>()
+        val changedMetric=lastMetric!=metric
         for(i in 0..4){
             val col=selectors.put(card(p=9),0,gap=if(i==0)0 else 5)
             if(metric==i)col.background=shape(Color.rgb(250,252,255),16).apply{setStroke(dp(1),this@MainActivity.colors[i]);setColor(lightShade(this@MainActivity.colors[i]))}
             col.put(label(symbols[i],21),h=30)
             col.put(label(names[i],12),h=22)
-            col.put(label(fmt(s[i]),17),h=27)
-            col.put(label("از "+fmt(g[i]),12,gray),h=22)
-            col.put(bar(colors[i],s[i]/g[i]),h=6,gap=5)
-            col.setOnClickListener{metric=i;render()}
+            val amount=col.put(label("",17),h=27)
+            val goal=col.put(label("",12,gray),h=22)
+            val meter=col.put(Meter(this@MainActivity,colors[i]),h=6,gap=5)
+            metrics.add{v->
+                amount.display(fmt(v[i]))
+                goal.display("از "+fmt(v[i+5]))
+                meter.fraction=v[i]/v[i+5]
+            }
+            col.feedback()
+            if(i==metric && changedMetric)col.enter(y=dp(5).toFloat(),millis=180)
+            col.setOnClickListener{if(metric!=i){metric=i;render()}}
         }
         val i=metric
         val c=colors[i]
@@ -582,55 +771,95 @@ class MainActivity:Activity(){
         val chart=put(card(p=10),gap=14)
         val heading=chart.put(panel(true))
         heading.put(label(names[i]+" هفتگی",17,center=false),0,34)
-        heading.put(label("هدف "+fmt(g[i])+unit,13,c).apply{background=shape(tint(c))},0,32)
+        val goalLabel=heading.put(label("",13,c).apply{background=shape(tint(c))},0,32)
         val values=days.map{d->all.filter{it.reportDay==d}.takeIf{it.isNotEmpty()}?.sumOf{it.totals[i]}}
-        val top=max(g[i],values.filterNotNull().maxOrNull()?:0.0)
         val plot=chart.put(FrameLayout(this@MainActivity),h=164,gap=8)
         val columns=panel(true)
         plot.addView(columns,FrameLayout.LayoutParams(-1,-1))
+        val labels=mutableListOf<TextView>()
+        val bars=mutableListOf<View>()
+        val full=dp(108).toFloat()
         days.forEachIndexed{j,d->
             val column=columns.put(panel(),0,-1)
             column.gravity=Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            val v=values[j]
-            column.put(label(v?.let{fmt(it)}?:"—",12,if(day==d)c else gray),h=24)
-            column.put(View(this@MainActivity).apply{background=shape(if(v==null)light else if(day==d)c else tint(c,95),9)},28,max(2,((v?:0.0)*108/top).roundToInt()))
+            labels.add(column.put(label("",12,if(day==d)c else gray),h=24))
+            bars.add(column.put(View(this@MainActivity).apply{
+                background=shape(if(values[j]==null)light else if(day==d)c else tint(c,95),9)
+                pivotY=full
+            },28,108))
             column.put(label(date(d,"EEEE"),11,if(day==d)c else ink),h=26)
             column.setOnClickListener{choose(d)}
         }
-        plot.addView(object:View(this@MainActivity){
+        val goalLine=object:View(this@MainActivity){
+            var level=0f
+            val pen=Paint(1).apply{color=c;strokeWidth=dp(1).toFloat();pathEffect=DashPathEffect(floatArrayOf(14f,10f),0f)}
             override fun onDraw(canvas:Canvas){
-                val y=height-dp(26)-dp(108)*(g[i]/top).toFloat()
-                canvas.drawLine(0f,y,width.toFloat(),y,Paint(1).apply{color=c;strokeWidth=dp(1).toFloat();pathEffect=DashPathEffect(floatArrayOf(14f,10f),0f)})
+                val y=height-dp(26)-level
+                canvas.drawLine(0f,y,width.toFloat(),y,pen)
             }
-        },FrameLayout.LayoutParams(-1,-1))
+        }
+        plot.addView(goalLine,FrameLayout.LayoutParams(-1,-1))
+        if(changedMetric || lastDay !in days)weekly.clear()
+        val weekValues=DoubleArray(8){j->if(j==7)g[i] else values[j]?:0.0}
+        weekly.update(plot,weekValues,500,DoubleArray(8).apply{this[7]=g[i]}){v->
+            val top=v.maxOrNull()!!
+            for(j in bars.indices){
+                val h=max(dp(2).toFloat(),full*(v[j]/top).toFloat())
+                bars[j].scaleY=h/full
+                labels[j].translationY=full-h
+                labels[j].display(if(values[j]==null && v[j]==0.0)"—" else fmt(v[j]))
+            }
+            goalLine.level=full*(v[7]/top).toFloat()
+            goalLine.invalidate()
+        }
         val summary=put(panel(true,tint(c),8),gap=12)
-        val delta=g[i]-s[i]
-        listOf((if(delta<0)"بیشتر از هدف" else "باقی‌مانده تا هدف") to abs(delta),"مصرف روز" to s[i]).forEach{(n,v)->
-            val box=summary.put(panel(),0)
-            box.put(label(fmt(v)+unit,17,c),h=30)
-            box.put(label(n,13,gray),h=23)
+        val left=summary.put(panel(),0)
+        val remaining=left.put(label("",17,c),h=30)
+        val status=left.put(label("",13,gray),h=23)
+        val used=summary.put(panel(),0)
+        val total=used.put(label("",17,c),h=30)
+        used.put(label("مصرف روز",13,gray),h=23)
+        if(changedMetric)summary.enter(y=dp(6).toFloat())
+        animateNutrition(this,s,g){v->
+            metrics.forEach{it(v)}
+            val delta=v[i+5]-v[i]
+            remaining.display(fmt(abs(delta))+unit)
+            status.display(if(delta<0)"بیشتر از هدف" else "باقی‌مانده تا هدف")
+            total.display(fmt(v[i])+unit)
+            goalLabel.display("هدف "+fmt(v[i+5])+unit)
         }
         calendar()
         val list=put(card(),gap=5)
         list.put(label("غذاهای روز   ·   "+fmt(today.size)+" مورد",17,center=false),h=32)
         if(today.isEmpty())list.put(label("برای ثبت اولین غذا، روی دکمه موز بزنید",14,gray,false),h=58).setOnClickListener{search()}
-        today.asReversed().forEach{e->
+        val previous=mealRows
+        mealRows=today.associateBy{it.id}
+        if(lastDay!=day)list.enter(y=dp(8).toFloat())
+        val sameList=lastDay==day && lastMetric>=0
+        val oldPositions=if(sameList)previous.keys.reversed().withIndex().associate{it.value to it.index} else emptyMap()
+        val shifts=mutableListOf<Pair<View,Int>>()
+        today.asReversed().forEachIndexed{index,e->
             list.put(View(this@MainActivity).apply{setBackgroundColor(light)},h=1)
             val row=list.put(panel(true),h=55)
             row.put(label(e.time.map{if(it.isDigit())'۰'+it.digitToInt() else it}.joinToString(""),12,gray),43)
             row.put(label(e.food.name,14),0)
             row.put(label(fmt(e.qty)+" "+e.unit,12,gray),0)
-            row.put(label(fmt(e.totals[i])+unit,13,c).apply{background=shape(tint(c))},0,32)
+            val amount=row.put(label(fmt(e.totals[i])+unit,13,c).apply{background=shape(tint(c))},0,32)
+            val old=previous[e.id]
+            val shift=(oldPositions[e.id]?:index)-index
+            if(shift!=0)shifts.add(row to dp(56)*shift.coerceIn(-1,1))
+            if(sameList && old!=e){
+                row.enter(x=dp(14).toFloat())
+                Counters().update(amount,doubleArrayOf(e.totals[i]),360,doubleArrayOf(old?.totals?.get(i)?:0.0)){
+                    amount.display(fmt(it[0])+unit)
+                }
+            }
             row.put(icon("trash",null,24).apply{
                 contentDescription="برای حذف "+e.food.name+" نگه دارید"
                 setOnClickListener{message("برای حذف، سطل را نگه دارید")}
                 setOnLongClickListener{
-                    val scroll=window.decorView.findViewById<ScrollView>(android.R.id.custom)
-                    val offset=scroll?.scrollY?:0
                     if(db.writableDatabase.delete("meals","id=?",arrayOf(e.id.toString()))==1){
                         render()
-                        val next=window.decorView.findViewById<ScrollView>(android.R.id.custom)
-                        next?.post{next.scrollTo(0,offset)}
                         message(e.food.name+" حذف شد")
                     }
                     true
@@ -638,6 +867,10 @@ class MainActivity:Activity(){
             },48,48)
             row.setOnClickListener{edit(e)}
         }
+        if(shifts.isNotEmpty())Motion().play(list,240){t->
+            shifts.forEach{(row,dy)->row.translationY=dy*(1-t)}
+        }
+        lastMetric=metric
     }
     fun lightShade(c:Int)=Color.rgb(232+Color.red(c)/12,232+Color.green(c)/12,232+Color.blue(c)/12)
     fun message(s:String)=Toast.makeText(this,s,Toast.LENGTH_SHORT).show()
@@ -664,6 +897,8 @@ class MainActivity:Activity(){
         dialog.window!!.apply{
             setBackgroundDrawable(shape(white,if(fullScreen)0 else 24))
             setGravity(Gravity.BOTTOM)
+            setWindowAnimations(if(android.animation.ValueAnimator.areAnimatorsEnabled())
+                resources.getIdentifier("SheetMotion","style",packageName) else 0)
             setLayout(-1,if(fullScreen)-1 else -2)
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
@@ -919,7 +1154,7 @@ class MainActivity:Activity(){
     }
     private fun validPortion(n:Double,bulk:Boolean)=if(bulk)n in 1.0..400.0 else n in 0.1..10.0
 
-    private fun LinearLayout.portionControls(qty:EditText,plus:View,minus:View,bulk:()->Boolean):()->Unit{
+    private fun LinearLayout.portionControls(qty:EditText,plus:View,minus:View,bulk:()->Boolean):()->Boolean{
         val slider=put(SeekBar(this@MainActivity),h=48)
         slider.layoutDirection=View.LAYOUT_DIRECTION_LTR
         slider.progressTintList=android.content.res.ColorStateList.valueOf(orange)
@@ -931,19 +1166,22 @@ class MainActivity:Activity(){
             qty.setText(java.math.BigDecimal.valueOf(value).setScale(2,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString())
             qty.setSelection(qty.length())
         }
+        plus.feedback();minus.feedback()
         plus.setOnClickListener{setAmount((qty.value()?:0.0)+1)}
         minus.setOnClickListener{setAmount((qty.value()?:lower())-1)}
+        var dragging=false
         slider.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
             override fun onProgressChanged(view:SeekBar,n:Int,user:Boolean){
                 if(user)setAmount(if(bulk())n.toDouble() else n/10.0)
             }
-            override fun onStartTrackingTouch(view:SeekBar){}
-            override fun onStopTrackingTouch(view:SeekBar){}
+            override fun onStartTrackingTouch(view:SeekBar){dragging=true}
+            override fun onStopTrackingTouch(view:SeekBar){dragging=false}
         })
         return {
             slider.min=1
             slider.max=if(bulk())400 else 100
             slider.progress=((qty.value()?:lower()).coerceIn(lower(),upper())*(if(bulk())1 else 10)).roundToInt()
+            dragging
         }
     }
 
@@ -968,6 +1206,7 @@ class MainActivity:Activity(){
             }
         },h=146)
         val preview=put(panel(),gap=10)
+        val previewTotals=Counters()
         fun refresh(){
             preview.removeAllViews()
             if(input.text.isBlank())return
@@ -986,10 +1225,13 @@ class MainActivity:Activity(){
                 row.put(label(fmt(meal.totals[0])+" کالری",14,orange),100,40)
             }
             val totals=preview.put(panel(c=light,p=10),gap=6)
-            for(i in 0..4){
+            val amounts=List(5){i->
                 val row=totals.put(panel(true))
                 row.put(label(names[i],14,center=false),0,30)
-                row.put(label(fmt(meals.sumOf{it.totals[i]})+if(i==0)" کالری" else " گرم",15,colors[i]),0,30)
+                row.put(label("",15,colors[i]),0,30)
+            }
+            previewTotals.update(totals,DoubleArray(5){i->meals.sumOf{it.totals[i]}},300){v->
+                amounts.forEachIndexed{i,label->label.display(fmt(v[i])+if(i==0)" کالری" else " گرم")}
             }
             preview.put(action("ثبت "+fmt(meals.size)+" غذا"){
                 val time=LocalTime.now().toString().take(5)
@@ -1039,11 +1281,19 @@ class MainActivity:Activity(){
         addView(viewport,LinearLayout.LayoutParams(-1,0,1f).apply{topMargin=dp(8)})
         val list=panel()
         viewport.addView(list)
-        fun summary(){
+        val batch=Counters()
+        fun summary(dragging:Boolean=false){
             save.isEnabled=pending.isNotEmpty() && pending.values.all{it.qty>0}
             save.alpha=if(save.isEnabled)1f else 0.55f
-            save.text=if(pending.isEmpty())"برای انتخاب غذا روی ＋ بزنید" else
-                "ثبت "+fmt(pending.size)+" غذا   ·   "+fmt(pending.values.sumOf{it.totals[0]})+" کالری"
+            if(pending.isEmpty()){
+                batch.clear()
+                save.display("برای انتخاب غذا روی ＋ بزنید")
+            }else{
+                val prefix="ثبت "+fmt(pending.size)+" غذا   ·   "
+                batch.update(save,doubleArrayOf(pending.values.sumOf{it.totals[0]}),if(dragging)0 else 180){
+                    save.display(prefix+fmt(it[0])+" کالری")
+                }
+            }
         }
         save.setOnClickListener{
             val time=LocalTime.now().toString().take(5)
@@ -1088,14 +1338,16 @@ class MainActivity:Activity(){
                 var editor:LinearLayout?=null
                 var updateEditor:(Entry)->Unit={}
                 fun bulk()=pending[item]?.unit?.let{it=="گرم" || it.startsWith("میلی")}==true
-                fun drawAmount(){
+                val calories=Counters()
+                fun drawAmount(dragging:Boolean=false){
                     val e=pending[item]
-                    val sample=e?:initial(food,false)
-                    toggle.text=if(e==null)"＋" else "×"
-                    amount.text=when{
-                        e==null->fmt(sample.qty)+" "+sample.unit
-                        e.qty<=0->"مقدار نامعتبر"
-                        else->fmt(e.totals[0])+" کالری"
+                    toggle.display(if(e==null)"＋" else "×")
+                    if(e==null || e.qty<=0){
+                        calories.clear()
+                        val sample=initial(food,false)
+                        amount.display(if(e==null)fmt(sample.qty)+" "+sample.unit else "مقدار نامعتبر")
+                    }else calories.update(amount,doubleArrayOf(e.totals[0]),if(dragging)0 else 180){
+                        amount.display(fmt(it[0])+" کالری")
                     }
                 }
                 fun draw(){
@@ -1133,19 +1385,26 @@ class MainActivity:Activity(){
                         input.watch{
                             val selected=pending[item]?:return@watch
                             val n=input.value()?:0.0
-                            syncSlider()
+                            val dragging=syncSlider()
                             pending[item]=selected.copy(qty=if(validPortion(n,bulk()))n else 0.0)
-                            drawAmount()
-                            summary()
+                            drawAmount(dragging)
+                            summary(dragging)
                         }
                     }
                     editor?.visibility=View.VISIBLE
                     updateEditor(e)
                     summary()
                 }
+                toggle.feedback()
                 toggle.setOnClickListener{
+                    if(android.animation.ValueAnimator.areAnimatorsEnabled()){
+                        val bounds=android.transition.ChangeBounds().apply{duration=180}
+                        for(j in 0 until list.childCount)bounds.addTarget(list.getChildAt(j))
+                        android.transition.TransitionManager.beginDelayedTransition(list,bounds)
+                    }
                     if(pending.remove(item)==null)pending[item]=initial(food,false)
                     draw()
+                    if(item in pending)editor?.enter(y=-dp(6).toFloat(),millis=190)
                 }
                 row.setOnClickListener{
                     if(pending.isNotEmpty()){toggle.performClick();return@setOnClickListener}
@@ -1210,6 +1469,7 @@ class MainActivity:Activity(){
         fun shift(n:Long){
             record=record.copy(day=record.day.plusDays(n))
             dateLabel.text=date(record.day)
+            dateLabel.enter(x=-n*dp(12).toFloat(),millis=180)
             updateReport()
         }
         whenRow.put(label("روز قبل",12,orange),55,48).setOnClickListener{shift(-1)}
@@ -1233,14 +1493,17 @@ class MainActivity:Activity(){
         val syncSlider=portionControls(qty,plus,minus,::bulk)
         val units=put(panel(true),gap=8)
         val preview=put(panel(c=light,p=12),gap=10)
+        val previewTotals=Counters()
+        val amounts=List(5){i->
+            val row=preview.put(panel(true))
+            row.put(label(names[i],15,center=false),0,34)
+            row.put(label("",16,colors[i]),0,34)
+        }
         fun update(){
-            syncSlider()
-            preview.removeAllViews()
+            val dragging=syncSlider()
             val totals=record.copy(qty=qty.value()?:0.0).totals
-            totals.forEachIndexed{i,v->
-                val row=preview.put(panel(true))
-                row.put(label(names[i],15,center=false),0,34)
-                row.put(label(fmt(v)+if(i==0)" کالری" else " گرم",16,colors[i]),0,34)
+            previewTotals.update(preview,totals.toDoubleArray(),if(dragging)0 else 190){v->
+                amounts.forEachIndexed{i,label->label.display(fmt(v[i])+if(i==0)" کالری" else " گرم")}
             }
         }
         fun unitButtons(){

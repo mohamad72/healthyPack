@@ -8,6 +8,7 @@ import android.widget.*
 import java.time.LocalDate
 import java.math.BigDecimal
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 fun MainActivity.workouts()=prefs.getString("workouts",null)?.let{Workouts.read(JSONObject(it))}?:Workouts()
 private fun MainActivity.storeBook(book:Workouts){
@@ -70,38 +71,62 @@ private fun MainActivity.editMove(plan:Plan,index:Int,move:Exercise)=sheet("وی
             message("نام معتبر و غیرتکراری و ۱ تا ۱۰۰ ست وارد کن");return@action
         }
         storeBook(workouts().withPlan(changed));dialog.dismiss()
-        val offset=window.decorView.findViewById<ScrollView>(android.R.id.custom)?.scrollY?:0
         render()
-        window.decorView.findViewById<ScrollView>(android.R.id.custom)?.let{it.post{it.scrollTo(0,offset)}}
     },h=48)
 }
 
 private class LiftChart(val host:MainActivity,val weight:Boolean,val shade:Int):View(host){
-    var points=listOf<Lift>()
+    private val values=Counters()
+    private var days=emptyList<LocalDate>()
+    private var readings=doubleArrayOf()
+    private var reveal=1f
+
+    fun show(history:List<Lift>){
+        val next=history.map{it.day}
+        val fresh=days!=next
+        if(fresh)values.clear()
+        days=next
+        if(history.isEmpty()){
+            readings=doubleArrayOf()
+            invalidate()
+            return
+        }
+        // Normalize the target once. Recomputing min/max on every frame can flip
+        // a whole line abruptly when the latest weight crosses a previous one.
+        val points=DoubleArray(history.size){if(weight)history[it].kg else history[it].reps.toDouble()}
+        val heights=chartHeights(points,weight)
+        val data=points+heights
+        values.update(this,data+1.0,if(fresh)480 else 320,data+0.0){v->
+            readings=v
+            reveal=v.last().toFloat()
+            invalidate()
+        }
+    }
     private val pen=Paint(Paint.ANTI_ALIAS_FLAG).apply{typeface=host.font;textAlign=Paint.Align.CENTER;textSize=host.dp(10).toFloat()}
     override fun onDraw(canvas:Canvas){
-        val values=points.map{if(weight)it.kg else it.reps.toDouble()}
         pen.color=host.gray
-        if(values.isEmpty()){canvas.drawText("بدون سابقه",width/2f,height*.55f,pen);return}
-        val low=if(weight)values.minOrNull()!! else 0.0
-        val high=values.maxOrNull()!!
-        val step=width.toFloat()/values.size
+        if(days.isEmpty()){canvas.drawText("بدون سابقه",width/2f,height*.55f,pen);return}
+        val step=width.toFloat()/days.size
         val base=height-host.dp(7).toFloat()
         val top=host.dp(18).toFloat()
         pen.strokeWidth=host.dp(2).toFloat()
         var last=0f
-        values.forEachIndexed{i,v->
+        for(i in days.indices){
+            val v=readings[i]
             val x=(i+.5f)*step
-            val y=if(high==low)(base+top)/2 else base-((v-low)/(high-low)).toFloat()*(base-top)
+            val level=base-readings[days.size+i].toFloat()*(base-top)
+            val y=if(weight)level else base+(level-base)*reveal
             pen.color=shade
+            val progress=if(weight)(reveal*days.size-i).coerceIn(0f,1f) else reveal
             if(weight){
-                if(i>0)canvas.drawLine(x-step,last,x,y,pen)
-                canvas.drawCircle(x,y,host.dp(3).toFloat(),pen)
+                if(i>0)canvas.drawLine(x-step,last,x-step*(1-progress),last+(y-last)*progress,pen)
+                canvas.drawCircle(x,y,host.dp(3)*progress,pen)
             }else{
                 val radius=minOf(step*.31f,host.dp(9).toFloat())
                 canvas.drawRoundRect(x-radius,y,x+radius,base,5f,5f,pen)
             }
-            val label=host.fmt(v)
+            pen.alpha=(255*progress).toInt()
+            val label=host.fmt(if(weight)v else v.roundToInt())
             if(pen.measureText(label)<step-2)canvas.drawText(label,x,y-host.dp(6),pen)
             last=y
         }
@@ -121,16 +146,21 @@ fun MainActivity.workoutPage(page:LinearLayout)=with(page){
     top.put(label("＋ برنامه جدید",13,white).apply{background=shape(tint(white,36))},106,40)
         .setOnClickListener{newPlan()}
     val progress=hero.put(label("",14,white,center=false),h=36)
-    val track=hero.put(bar(white,0.0),h=6,gap=4)
+    val track=hero.put(Meter(this@workoutPage,white),h=6,gap=4)
     fun update(){
         val done=book.logs.count{it.day==selected}
-        progress.text=when{
-            plan==null->"برای این تاریخ برنامه‌ای نداری"
-            moves.isEmpty()->"روز استراحت"
-            else->fmt(done)+" از "+fmt(moves.size)+" حرکت ثبت شده   ·   "+fmt(moves.sumOf{it.sets})+" ست"
-        }
         track.visibility=if(moves.isEmpty())View.GONE else View.VISIBLE
-        track.background=bar(white,done.toDouble()/moves.size.coerceAtLeast(1)).background
+        if(moves.isEmpty()){
+            exerciseCount.clear()
+            progress.text=if(plan==null)"برای این تاریخ برنامه‌ای نداری" else "روز استراحت"
+            return
+        }
+        val suffix=" حرکت ثبت شده   ·   "+fmt(moves.sumOf{it.sets})+" ست"
+        exerciseCount.update(hero,doubleArrayOf(done.toDouble(),moves.size.toDouble()),420,
+            doubleArrayOf(0.0,moves.size.toDouble())){v->
+            progress.display(fmt(v[0].roundToInt())+" از "+fmt(v[1].roundToInt())+suffix)
+            track.fraction=v[0]/v[1]
+        }
     }
     update()
     book.plans.firstOrNull{it.start>selected}?.let{next->
@@ -173,6 +203,7 @@ fun MainActivity.workoutPage(page:LinearLayout)=with(page){
                     input.setText(v.coerceIn(BigDecimal.ZERO,BigDecimal(9999)).stripTrailingZeros().toPlainString())
                     input.setSelection(input.length())
                 }
+                plus.feedback();minus.feedback()
                 plus.setOnClickListener{step(1)};minus.setOnClickListener{step(-1)}
                 charts.add(cell.put(LiftChart(this@workoutPage,weight,color),h=70,gap=5))
                 input
@@ -195,11 +226,13 @@ fun MainActivity.workoutPage(page:LinearLayout)=with(page){
                 save.background=shape(if(saved)colors[4] else orange,14)
                 remove.visibility=if(saved)View.VISIBLE else View.GONE
                 charts.forEach{chart->
-                    chart.points=history
+                    chart.show(history)
                     chart.contentDescription=history.joinToString("، "){date(it.day,"d MMMM")+" "+if(chart.weight)fmt(it.kg)+" کیلوگرم" else fmt(it.reps)+" تکرار"}
-                    chart.invalidate()
                 }
-                update()
+                if(box.isAttachedToWindow){
+                    info.enter(y=dp(4).toFloat())
+                    update()
+                }
             }
             save.setOnClickListener{
                 val reps=fields[0].value()

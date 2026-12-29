@@ -798,6 +798,10 @@ class MainActivity:Activity(){
             })
         }catch(_:RuntimeException){recent()}
     }
+    private fun workoutSummary(book:Workouts):String {
+        val days=book.logs.map{it.day}.toSet().size
+        return fmt(book.plans.size)+" برنامهٔ تمرینی، "+fmt(days)+" روز تمرین، "+fmt(book.logs.size)+" حرکت ثبت‌شده"
+    }
     private fun backupFile(uri:android.net.Uri){
         Thread{
             runCatching{
@@ -806,7 +810,7 @@ class MainActivity:Activity(){
                     val items=if(data.catalog.isBlank())emptyList() else parseCatalog(data.catalog)
                     runOnUiThread{
                         if(!isDestroyed && !isFinishing) AlertDialog.Builder(this).setTitle("بازیابی پشتیبان")
-                            .setMessage(fmt(data.meals.size)+" وعده، "+fmt(data.measurements.size)+" اندازه‌گیری و "+fmt(items.size+data.custom.size)+" غذای شخصی یا واردشده\nبا تأیید شما همه اطلاعات محلی و هدف‌ها جایگزین می‌شوند.")
+                            .setMessage(fmt(data.meals.size)+" وعده، "+fmt(data.measurements.size)+" اندازه‌گیری و "+fmt(items.size+data.custom.size)+" غذای شخصی یا واردشده\n"+workoutSummary(data.workouts)+"\nبا تأیید شما همه اطلاعات محلی و هدف‌ها جایگزین می‌شوند.")
                             .setNegativeButton("انصراف",null).setPositiveButton("جایگزینی"){_,_->
                                 val busy=AlertDialog.Builder(this).setMessage("در حال بازیابی…").setCancelable(false).show()
                                 Thread{
@@ -827,6 +831,8 @@ class MainActivity:Activity(){
     }
     fun settings()=sheet("تنظیمات"){dialog->
         put(label("پشتیبان و انتقال به گوشی جدید",17,center=false),h=38)
+        put(label(workoutSummary(workouts()),14,gray,center=false),h=30)
+        put(label("خروجی کامل شامل برنامه‌ها، وزنه و تکرار هر حرکت است.",13,gray,center=false),h=30)
         val backup=put(panel(true))
         backup.put(action("خروجی کامل"){
             dialog.dismiss()

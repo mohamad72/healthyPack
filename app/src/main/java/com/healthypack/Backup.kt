@@ -10,6 +10,18 @@ data class Snapshot(
     val steps:Map<String,Int>, val custom:Set<String>, val catalog:String, val healthSteps:Map<String,Long> = emptyMap(),
     val workouts:Workouts = Workouts()
 ){
+    private fun workoutBackup():JSONObject {
+        val book=workouts.json()
+        val logs=book.getJSONArray("logs")
+        workouts.logs.forEachIndexed { index,lift ->
+            val plan=requireNotNull(workouts.active(lift.day))
+            val move=plan.on(lift.day).single{it.id==lift.id}
+            logs.getJSONObject(index).put("planName",plan.name).put("planStart",plan.start.toString())
+                .put("exerciseName",move.name).put("plannedSets",move.sets)
+        }
+        return book
+    }
+
     fun encode():String {
         val records=JSONArray()
         meals.forEach { e ->
@@ -21,7 +33,7 @@ data class Snapshot(
         return JSONObject().put("healthyPack",1).put("meals",records)
             .put("measurements",JSONArray(measurements)).put("goals",JSONArray(goals))
             .put("healthSteps",JSONObject(healthSteps)).put("steps",JSONObject(steps)).put("custom",JSONArray(custom))
-            .put("workouts",workouts.json()).put("catalog",catalog).toString()
+            .put("workouts",workoutBackup()).put("catalog",catalog).toString()
     }
     companion object {
         fun decode(text:String):Snapshot{

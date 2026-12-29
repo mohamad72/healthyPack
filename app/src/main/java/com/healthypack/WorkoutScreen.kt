@@ -22,11 +22,12 @@ private fun MainActivity.newPlan()=sheet("برنامه جدید"){dialog->
             dateButton.text="شروع از "+date(start)
         },start.year,start.monthValue-1,start.dayOfMonth).show()
     }
-    put(label("کپی نمونه JSON و دستور ساخت برنامه",14,orange),h=46).setOnClickListener{
-        val prompt="برنامه‌ام را فقط در قالب JSON زیر با هفت روز هفته بده. روز استراحت آرایه خالی است. برای حرکت تکراری نام یکسان بگذار. تعداد ست عدد صحیح مثبت باشد.\n"
-        getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("HealthyPack",prompt+workoutExample))
-        message("نمونه و دستور کپی شد")
-    }
+    put(action("کپی پرامپت ساخت JSON برای هوش مصنوعی"){
+        val clipboard=getSystemService(ClipboardManager::class.java) ?: return@action
+        clipboard.setPrimaryClip(ClipData.newPlainText("HealthyPack",workoutPrompt))
+        message("پرامپت و نمونه JSON کپی شد")
+    },h=46,gap=10)
+    put(label("پرامپت را به هوش مصنوعی بده و پاسخ را اینجا بچسبان.",13,gray),h=36)
     val input=put(EditText(this@newPlan).apply{
         hint="متن JSON برنامه را اینجا بچسبانید"
         gravity=Gravity.TOP or Gravity.LEFT

@@ -457,7 +457,9 @@ class MainActivity:Activity(){
                 line.put(label(symbols[i],21).apply{background=shape(tint(colors[i]),22)},38,38,3)
                 val progress=box.put(panel(true),gap=3)
                 val f=s[i]/g[i]
-                progress.put(label(fmt(f*100)+"٪",12,colors[i]),43,20)
+                val delta=g[i]-s[i]
+                val amount=fmt(kotlin.math.abs(delta)) + if(delta<0) " گرم اضافه" else " گرم مانده"
+                progress.put(label(amount,12,colors[i]),68,20)
                 progress.put(bar(colors[i],f),0,7,5)
                 box.setOnClickListener{metric=i;nutrition=true;trends=false;render()}
             }

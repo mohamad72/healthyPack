@@ -77,6 +77,9 @@ private fun MainActivity.editMove(plan:Plan,index:Int,move:Exercise)=sheet("وی
 
 private class LiftChart(val host:MainActivity,val weight:Boolean,val shade:Int):View(host){
     private val values=Counters()
+    private val density=resources.displayMetrics.density
+    private val line=if(weight)ChartLine(shade,density) else null
+    private val bars=if(weight)null else ChartBar(shade,density)
     private var days=emptyList<LocalDate>()
     private var readings=doubleArrayOf()
     private var reveal=1f
@@ -107,28 +110,34 @@ private class LiftChart(val host:MainActivity,val weight:Boolean,val shade:Int):
         pen.color=host.gray
         if(days.isEmpty()){canvas.drawText("بدون سابقه",width/2f,height*.55f,pen);return}
         val step=width.toFloat()/days.size
-        val base=height-host.dp(7).toFloat()
-        val top=host.dp(18).toFloat()
-        pen.strokeWidth=host.dp(2).toFloat()
-        var last=0f
+        val base=height-host.dp(8).toFloat()
+        val top=host.dp(19).toFloat()
+        fun level(i:Int)=base-readings[days.size+i].toFloat()*(base-top)
+        fun progress(i:Int)=if(weight)(reveal*days.size-i).coerceIn(0f,1f) else reveal
+        if(line!=null){
+            line.path.rewind()
+            line.path.moveTo(.5f*step,level(0))
+            for(i in 1 until days.size){
+                val t=progress(i)
+                if(t<=0f)break
+                val last=level(i-1)
+                line.path.lineTo((i-.5f+t)*step,last+(level(i)-last)*t)
+            }
+            line.draw(canvas)
+        }
+        val barWidth=minOf(step*.62f,host.dp(18).toFloat())
         for(i in days.indices){
             val v=readings[i]
             val x=(i+.5f)*step
-            val level=base-readings[days.size+i].toFloat()*(base-top)
-            val y=if(weight)level else base+(level-base)*reveal
+            val progress=progress(i)
+            if(progress<=0f)continue
+            val y=if(weight)level(i) else base+(level(i)-base)*reveal
+            line?.marker(canvas,x,y,3f*density*progress)
+            bars?.draw(canvas,x,barWidth,y,base)
             pen.color=shade
-            val progress=if(weight)(reveal*days.size-i).coerceIn(0f,1f) else reveal
-            if(weight){
-                if(i>0)canvas.drawLine(x-step,last,x-step*(1-progress),last+(y-last)*progress,pen)
-                canvas.drawCircle(x,y,host.dp(3)*progress,pen)
-            }else{
-                val radius=minOf(step*.31f,host.dp(9).toFloat())
-                canvas.drawRoundRect(x-radius,y,x+radius,base,5f,5f,pen)
-            }
             pen.alpha=(255*progress).toInt()
             val label=host.fmt(if(weight)v else v.roundToInt())
             if(pen.measureText(label)<step-2)canvas.drawText(label,x,y-host.dp(6),pen)
-            last=y
         }
     }
 }

@@ -9,12 +9,15 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.view.MotionEvent
 import android.view.View
 import android.view.animation.PathInterpolator
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 
 private val easeOut = PathInterpolator(.2f, 0f, .15f, 1f)
+private val slideCurve = PathInterpolator(.36f, 0f, .18f, 1f)
 
 // Start on attachment so building a page doesn't use up its animation time.
 internal class Motion {
@@ -25,7 +28,7 @@ internal class Motion {
         cancel = null
     }
 
-    fun play(view: View, millis: Long, frame: (Float) -> Unit) {
+    fun play(view: View, millis: Long, curve: PathInterpolator = easeOut, frame: (Float) -> Unit) {
         stop()
         if (!ValueAnimator.areAnimatorsEnabled() || millis == 0L) {
             frame(1f)
@@ -34,7 +37,7 @@ internal class Motion {
         frame(0f)
         val animator = ValueAnimator.ofFloat(0f, 1f)
         animator.duration = millis
-        animator.interpolator = easeOut
+        animator.interpolator = curve
         animator.addUpdateListener { frame(it.animatedFraction) }
         val listener = object : AnimatorListenerAdapter(), View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
@@ -54,6 +57,47 @@ internal class Motion {
         animator.addListener(listener)
         if (view.isAttachedToWindow) animator.start()
     }
+}
+
+/** Keep both pages laid out during a slide. The bottom navigation stays outside this view. */
+internal class PageHost(context: Context) : FrameLayout(context) {
+    private val slide = Motion()
+    private var pendingDirection = 0
+    val current: View? get() = getChildAt(childCount - 1)
+
+    fun show(page: View, direction: Int) {
+        slide.stop()
+        if (childCount == 2) removeViewAt(0)
+        val old = current
+        if (old == null || direction == 0 || width == 0 || !ValueAnimator.areAnimatorsEnabled()) {
+            pendingDirection = 0
+            removeAllViews()
+        } else {
+            old.translationX = 0f
+            old.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            pendingDirection = direction
+        }
+        addView(page)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        val direction = pendingDirection
+        if (direction == 0) return
+        pendingDirection = 0
+        val outgoing = getChildAt(0)
+        val incoming = getChildAt(1)
+        // Start after measuring the new page, even when the workout list is expensive.
+        slide.play(this, 350, slideCurve) { fraction ->
+            val distance = direction * width
+            incoming.translationX = distance * (1f - fraction)
+            outgoing.translationX = incoming.translationX - distance
+            if (fraction == 1f) removeView(outgoing)
+        }
+    }
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean =
+        childCount > 1 || super.onInterceptTouchEvent(event)
 }
 
 // One clock for numbers that belong together, including their bars and goal labels.

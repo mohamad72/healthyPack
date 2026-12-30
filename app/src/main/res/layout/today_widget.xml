@@ -1,0 +1,41 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:layoutDirection="rtl"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:baselineAligned="false"
+    android:padding="5dp"
+    android:background="@drawable/widget_surface">
+
+    <LinearLayout style="@style/TodayMetric">
+        <TextView android:id="@+id/widget_calories" style="@style/TodayNumber"
+            android:textColor="#D54F08" android:text="@string/widget_empty"/>
+        <TextView style="@style/TodayLabel" android:text="@string/widget_calories"/>
+    </LinearLayout>
+    <ImageView style="@style/TodayDivider"/>
+    <LinearLayout style="@style/TodayMetric" android:layout_weight="1.18">
+        <TextView android:id="@+id/widget_protein" style="@style/TodayNumber"
+            android:textColor="#096DC6" android:text="@string/widget_empty"/>
+        <TextView style="@style/TodayLabel" android:text="@string/widget_protein"/>
+    </LinearLayout>
+    <ImageView style="@style/TodayDivider"/>
+    <LinearLayout style="@style/TodayMetric">
+        <TextView android:id="@+id/widget_steps" style="@style/TodayNumber"
+            android:textColor="#00834D" android:text="@string/widget_empty"/>
+        <TextView style="@style/TodayLabel" android:text="@string/widget_steps"/>
+    </LinearLayout>
+    <LinearLayout
+        android:id="@+id/widget_add"
+        android:layout_width="56dp"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:contentDescription="@string/widget_add"
+        android:background="@drawable/widget_add">
+        <TextView style="@style/TodayNumber" android:text="+" android:textColor="#FFFFFF"
+            android:importantForAccessibility="no"/>
+        <TextView style="@style/TodayLabel" android:text="@string/widget_add"
+            android:textColor="#FFFFFF" android:textStyle="bold" android:importantForAccessibility="no"/>
+    </LinearLayout>
+</LinearLayout>

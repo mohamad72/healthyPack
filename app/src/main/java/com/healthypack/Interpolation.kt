@@ -42,3 +42,18 @@ fun chartHeights(points: DoubleArray, line: Boolean): DoubleArray {
         if (high == low) 0.5 else (points[i] - low) / (high - low)
     }
 }
+
+/** Horizontal offsets relative to the date. The hit area always stays centered. */
+class TrendLayout(stride: Float, density: Float, mixed: Boolean) {
+    private val lane = if (mixed) minOf(stride, 56f * density) else 0f
+    val barOffset = -.21f * lane
+    val lineOffset = .17f * lane
+    val barWidth = if (mixed) lane * .30f else minOf(stride * .5f, 22f * density)
+    private val maxRadius = if (mixed) lane * .16f else Float.MAX_VALUE
+    val markerRadius = minOf(3f * density, maxRadius)
+    val focusRadius = minOf(5f * density, maxRadius)
+
+    companion object {
+        const val RIM_SCALE = 1.32f
+    }
+}

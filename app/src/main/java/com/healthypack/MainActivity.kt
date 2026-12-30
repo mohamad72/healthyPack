@@ -35,7 +35,7 @@ class MainActivity:Activity(){
     var nutrition=false
     var metric=0
     val days get()=week(day)
-    val goals get()=listOf(2200,165,240,70,30,8000).mapIndexed{i,v->prefs.getFloat("g$i",v.toFloat()).toDouble()}
+    val goals get()=prefs.dailyGoals()
     val fa=Locale.forLanguageTag("fa-IR-u-ca-persian")
     fun date(d:LocalDate,pattern:String="EEEE، d MMMM yyyy")=
         android.icu.text.SimpleDateFormat(pattern,fa).format(java.util.Date.from(d.atTime(12,0).atZone(ZoneId.systemDefault()).toInstant()))
@@ -87,10 +87,9 @@ class MainActivity:Activity(){
         feedback()
         setOnClickListener{fn()}
     }
-    private lateinit var pages:FrameLayout
+    private lateinit var pages:PageHost
     private lateinit var tabs:TabStrip
     private var activeTab=-1
-    private val navigation=Motion()
     private val daily=Counters()
     private val weekly=Counters()
     private val stepsCount=Counters()
@@ -106,7 +105,7 @@ class MainActivity:Activity(){
             val safe=i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             v.setPadding(safe.left,safe.top,safe.right,safe.bottom);i
         }
-        pages=FrameLayout(this)
+        pages=PageHost(this)
         root.addView(pages,LinearLayout.LayoutParams(-1,0,1f))
         val dock=root.put(panel(true,p=16))
         tabs=dock.put(TabStrip(this,tint(orange,36)).apply{
@@ -119,13 +118,18 @@ class MainActivity:Activity(){
             val tab=tabs.put(panel(),0,-1)
             tab.put(icon(key,gray,23),h=29)
             tab.put(label(name,14,gray),h=24)
-            tab.feedback()
-            tab.setOnClickListener{training=i==2;if(i==3)reportEnd=trackingDay();trends=i==3;nutrition=i==1;render()}
+            tab.setOnClickListener{
+                if(i==activeTab && i!=3)return@setOnClickListener
+                training=i==2
+                if(i==3)reportEnd=trackingDay()
+                trends=i==3
+                nutrition=i==1
+                render()
+            }
         }
         dock.put(label("🍌",28,white).apply{
             background=shape(Color.rgb(255,154,22),40,Color.rgb(255,71,0))
             elevation=dp(1).toFloat();contentDescription="ثبت غذا"
-            feedback()
             setOnClickListener{search()}
         },68,68,12)
         setContentView(root)
@@ -134,19 +138,45 @@ class MainActivity:Activity(){
         super.onCreate(state)
         Thread {
             val loaded=runCatching{parseCatalog(catalogFile.readFully().decodeToString())}.getOrNull()
-            if(loaded!=null)runOnUiThread{if(imported.isEmpty())imported=loaded}
+            if(loaded!=null)runOnUiThread{
+                if(!isDestroyed && imported.isEmpty()){
+                    imported=loaded
+                    refreshFoodList?.invoke()
+                }
+            }
         }.start()
         state?.let{day=LocalDate.parse(it.getString("day"));training=it.getBoolean("training");nutrition=it.getBoolean("tab");metric=it.getInt("metric")}
         createShell()
-        render()
+        if(!openWidget(intent))render()
         window.insetsController?.setSystemBarsAppearance(24,24)
+    }
+
+    override fun onNewIntent(intent:Intent){
+        super.onNewIntent(intent)
+        openWidget(intent)
+    }
+
+    private fun openWidget(source:Intent):Boolean{
+        val add=source.action==TodayWidget.ADD_FOOD
+        if(!add && source.action!=TodayWidget.SHOW_TODAY)return false
+        if(source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY!=0)return false
+        // Consume the shortcut once, including when the existing task was on another date.
+        setIntent(Intent(this,MainActivity::class.java).setAction(Intent.ACTION_MAIN))
+        day=trackingDay()
+        training=false;nutrition=false;trends=false
+        render()
+        if(add)search()
+        return true
+    }
+
+    private fun dataChanged(){
+        render()
+        TodayWidget.refresh(this)
     }
     override fun onSaveInstanceState(out:Bundle){
         super.onSaveInstanceState(out)
         out.putString("day",day.toString());out.putBoolean("training",training);out.putBoolean("tab",nutrition);out.putInt("metric",metric)
     }
-    private val readSteps="android.permission.health.READ_STEPS"
-    private fun canReadSteps()=checkSelfPermission(readSteps)==android.content.pm.PackageManager.PERMISSION_GRANTED
     private var updateSteps:()->Unit={}
     private var stepsRequest=0
     private var lastSteps:Pair<LocalDate,Long>?=null
@@ -160,7 +190,7 @@ class MainActivity:Activity(){
                 if(day==lastToday)day=current
                 if(reportEnd==lastToday)reportEnd=current
                 lastToday=current
-                render()
+                dataChanged()
             }
             val next=current.plusDays(1).atTime(dayStart).atZone(now.zone)
             rolloverHandler.postDelayed(this,Duration.between(now,next).toMillis().coerceAtLeast(1))
@@ -177,14 +207,24 @@ class MainActivity:Activity(){
     }
     private fun connectSteps(manual:Int){
         val options=if(canReadSteps()) "تازه‌سازی قدم‌ها" else "اتصال به Health Connect"
-        AlertDialog.Builder(this).setTitle("قدم‌های روز")
-            .setMessage("مجموع قدم‌های روز از Health Connect خوانده می‌شود. برنامهٔ سلامتی گوشی باید قدم‌ها را آنجا ذخیره کند. اگر داده‌ای نبود، عدد دستی نمایش داده می‌شود.")
+        val offerBackground=canReadSteps() && TodayWidget.installed(this) &&
+            checkSelfPermission(backgroundSteps)!=0 &&
+            runCatching{packageManager.getPermissionInfo(backgroundSteps,0)}.isSuccess
+        val hint=if(offerBackground)"\nبرای تازه شدن قدم‌های ویجت وقتی برنامه بسته است، دسترسی پس‌زمینه را فعال کنید." else ""
+        val dialog=AlertDialog.Builder(this).setTitle("قدم‌های روز")
+            .setMessage("مجموع قدم‌های روز از Health Connect خوانده می‌شود. برنامهٔ سلامتی گوشی باید قدم‌ها را آنجا ذخیره کند. اگر داده‌ای نبود، عدد دستی نمایش داده می‌شود."+hint)
             .setPositiveButton(options){_,_->
                 if(canReadSteps())updateSteps() else requestPermissions(arrayOf(readSteps),91)
-            }.setNegativeButton("ثبت دستی"){_,_->stepDialog(manual)}.show()
+            }.setNegativeButton("ثبت دستی"){_,_->stepDialog(manual)}
+        if(offerBackground)dialog.setNeutralButton("دسترسی پس‌زمینه"){_,_->requestPermissions(arrayOf(backgroundSteps),93)}
+        dialog.show()
     }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray){
         super.onRequestPermissionsResult(code,permissions,results)
+        if(code==93){
+            if(checkSelfPermission(backgroundSteps)==0)updateSteps()
+            else message("ویجت آخرین قدم‌های موجود امروز را نشان می‌دهد.")
+        }
         if(code==92){pendingExport?.invoke();pendingExport=null}
         if(code==91){
             if(canReadSteps())updateSteps() else message("دسترسی خواندن قدم‌ها داده نشد")
@@ -197,10 +237,7 @@ class MainActivity:Activity(){
         val nextTab=if(trends)3 else if(training)2 else if(nutrition)1 else 0
         val previous=activeTab
         val switching=previous!=nextTab
-        val old=pages.getChildAt(0)
-        val offset=if(switching)0 else old?.scrollY?:0
-        navigation.stop()
-        pages.overlay.clear()
+        val offset=if(switching)0 else pages.current?.scrollY?:0
         if(switching){
             activeTab=nextTab
             tabs.select(nextTab)
@@ -246,22 +283,9 @@ class MainActivity:Activity(){
         val sums=List(5){i->today.sumOf{it.totals[i]}}
         if(trends) page.trendsPage() else if(training) workoutPage(page) else if(nutrition) page.details(records,today,sums) else page.dashboard(sums)
         lastDay=day
-        pages.removeAllViews()
-        pages.addView(scroll)
-        if(switching && old!=null && android.animation.ValueAnimator.areAnimatorsEnabled()){
-            // Keep the outgoing page visual only. It can't receive taps or take focus.
-            pages.overlay.add(old)
-            val direction=if(nextTab>previous)-1 else 1
-            val distance=dp(32)*direction
-            val oldAlpha=old.alpha
-            navigation.play(pages,270){t->
-                old.alpha=oldAlpha*(1f-2*t).coerceAtLeast(0f)
-                old.translationX=-distance*t
-                scroll.translationX=distance*(1f-t)
-                scroll.alpha=t
-                if(t==1f)pages.overlay.clear()
-            }
-        }else if(previous<0){
+        // Tabs are ordered from right to left. A refresh within the same tab stays put.
+        pages.show(scroll,previous.compareTo(nextTab))
+        if(previous<0){
             // Even an empty day gets a short entrance. No timer gates the data or taps.
             val rise=dp(14)
             Motion().play(page,500){t->
@@ -340,6 +364,12 @@ class MainActivity:Activity(){
             private val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{
                 textSize=dp(11).toFloat();typeface=font;textAlign=Paint.Align.CENTER
             }
+            private val density=resources.displayMetrics.density
+            private val workoutBar=ChartBar(lineColors[19],density)
+            private val workoutBackdrop=ChartBar(lineColors[19],density,muted=true)
+            private val rest=Paint(Paint.ANTI_ALIAS_FLAG).apply{color=tint(gray,140)}
+            private val lines=mutableMapOf<Int,ChartLine>()
+            private val levels=FloatArray(13)
             private var offset=0f
             private val stride get()=width/10f
             private val limit get()=stride*36525
@@ -481,7 +511,7 @@ class MainActivity:Activity(){
                 val bottom=height-dp(34).toFloat()
                 val daysBack=offset/stride
                 val base=floor(daysBack).toInt()
-                val dates=List(13){today.minusDays(base+11L-it)}
+                val dates=List(levels.size){today.minusDays(base+11L-it)}
                 fun x(j:Int)=stride*(j-1.5f+daysBack-base)
                 p.color=tint(gray,32);p.strokeWidth=1f
                 for(k in 0..4){val y=top+(bottom-top)*k/4;canvas.drawLine(0f,y,width.toFloat(),y,p)}
@@ -495,29 +525,53 @@ class MainActivity:Activity(){
                     canvas.drawText(labels.getOrPut(d){date(d,"d")},x(j),height-dp(10).toFloat(),p)
                 }
                 var visible=false
+                // Give the bar and line markers separate space within the same day's hit area.
+                fun hasData(i:Int)=dates.indices.any{j->x(j)>=0 && x(j)<width && data[dates[j]]?.get(i)!=null}
+                val mixed=19 in selectedLines && hasData(19) && selectedLines.any{it!=19 && hasData(it)}
+                val layout=TrendLayout(stride,density,mixed)
+                fun lineX(j:Int)=x(j)+layout.lineOffset
+                if(19 in selectedLines){
+                    val t=progress[19]?:1f
+                    val barWidth=layout.barWidth
+                    val bar=if(mixed)workoutBackdrop else workoutBar
+                    dates.forEachIndexed{j,d->
+                        val trained=data[d]?.get(19)?:return@forEachIndexed
+                        val cx=x(j)+layout.barOffset
+                        if(x(j)>=0 && x(j)<width)visible=true
+                        if(trained==1.0){
+                            bar.draw(canvas,cx,barWidth,bottom-(bottom-top)*t,bottom)
+                        }else{
+                            val half=barWidth*.5f*t
+                            canvas.drawRoundRect(cx-half,bottom-2.5f*density,cx+half,bottom,density,density,rest)
+                        }
+                    }
+                }
                 selectedLines.forEach{i->
+                    if(i==19)return@forEach
                     val series=dates.map{data[it]?.get(i)}
                     val valid=series.filterIndexed{j,_->x(j)>=0 && x(j)<width}.filterNotNull()
                     if(valid.isEmpty())return@forEach
                     visible=true
-                    val low=if(i==19)0.0 else valid.minOrNull()!!
-                    val high=if(i==19)1.0 else valid.maxOrNull()!!
-                    p.color=lineColors[i];p.strokeWidth=dp(2).toFloat()
+                    val low=valid.minOrNull()!!
+                    val high=valid.maxOrNull()!!
+                    val line=lines.getOrPut(i){ChartLine(lineColors[i],density)}
                     val t=progress[i]?:1f
                     canvas.save()
-                    if(i!=19 && valid.size>1 && t<1f)canvas.clipRect(0f,0f,width*t,height.toFloat())
-                    var last:Float?=null
+                    if(valid.size>1 && t<1f)canvas.clipRect(0f,0f,width*t,height.toFloat())
+                    line.path.rewind()
                     series.forEachIndexed{j,v->
-                        if(v==null)last=null else{
-                            val level=if(low==high)(top+bottom)/2 else bottom-((v-low)/(high-low)).coerceIn(0.0,1.0).toFloat()*(bottom-top)
-                            val y=if(i==19)bottom+(level-bottom)*t else level
-                            if(i==19){
-                                p.color=if(v==1.0)lineColors[i] else gray
-                                canvas.drawRoundRect(x(j)-stride*.22f,y-3f,x(j)+stride*.22f,bottom+3f,6f,6f,p)
-                            }else last?.let{canvas.drawLine(x(j-1),it,x(j),y,p)}
-                            val size=dp(if(dates[j]==focus)5 else 3).toFloat()
-                            canvas.drawCircle(x(j),y,if(valid.size==1)size*t else size,p)
-                            last=y
+                        if(v!=null){
+                            val y=if(low==high)(top+bottom)/2 else bottom-((v-low)/(high-low)).coerceIn(0.0,1.0).toFloat()*(bottom-top)
+                            levels[j]=y
+                            if(j==0 || series[j-1]==null)line.path.moveTo(lineX(j),y)
+                            else line.path.lineTo(lineX(j),y)
+                        }
+                    }
+                    line.draw(canvas)
+                    series.forEachIndexed{j,v->
+                        if(v!=null){
+                            val radius=if(dates[j]==focus)layout.focusRadius else layout.markerRadius
+                            line.marker(canvas,lineX(j),levels[j],if(valid.size==1)radius*t else radius)
                         }
                     }
                     canvas.restore()
@@ -582,6 +636,10 @@ class MainActivity:Activity(){
         daily.update(view,target,500,initial,draw)
     }
 
+    // In an RTL row the digits grow to the right, away from the fixed caption.
+    private fun LinearLayout.counterSlot(widthDp:Int,size:Int,color:Int)=
+        put(label("",size,color).apply{gravity=Gravity.END or Gravity.CENTER_VERTICAL},widthDp,-1)
+
     fun LinearLayout.dashboard(s:List<Double>){
         calendar()
         val g=goals
@@ -593,22 +651,27 @@ class MainActivity:Activity(){
         val status=side.put(label("",15,white),h=25)
         val gauge=hero.put(object:FrameLayout(this@MainActivity){
             var fraction=0f
-            val paint=Paint(1).apply{style=Paint.Style.STROKE;strokeCap=Paint.Cap.ROUND}
+            val track=Paint(Paint.ANTI_ALIAS_FLAG).apply{
+                style=Paint.Style.STROKE;strokeCap=Paint.Cap.ROUND
+                strokeWidth=dp(14).toFloat()
+                color=tint(white,90)
+            }
+            val fill=Paint(track).apply{
+                color=white
+                setShadowLayer(dp(3).toFloat(),0f,dp(1).toFloat(),Color.argb(70,142,50,0))
+            }
+            val handle=Paint(fill).apply{strokeWidth=dp(4).toFloat()}
             init{setWillNotDraw(false)}
             override fun onDraw(canvas:Canvas){
-                val radius=min(width*.42f,height*.81f)
+                val radius=min(width*.42f,height*.78f)
                 val x=width/2f
-                val y=height*.91f
+                val y=height*.89f
                 val arc=RectF(x-radius,y-radius,x+radius,y+radius)
-                paint.strokeWidth=dp(14).toFloat()
-                paint.color=tint(white,90)
-                canvas.drawArc(arc,180f,180f,false,paint)
-                paint.color=white
+                canvas.drawArc(arc,180f,180f,false,track)
                 val angle=180f*fraction
-                canvas.drawArc(arc,180f,angle,false,paint)
+                canvas.drawArc(arc,180f,angle,false,fill)
                 val a=Math.toRadians(angle.toDouble())
-                paint.strokeWidth=dp(4).toFloat()
-                canvas.drawCircle(x-radius*cos(a).toFloat(),y-radius*sin(a).toFloat(),dp(9).toFloat(),paint)
+                canvas.drawCircle(x-radius*cos(a).toFloat(),y-radius*sin(a).toFloat(),dp(9).toFloat(),handle)
             }
         },0,-1)
         val center=panel()
@@ -624,28 +687,36 @@ class MainActivity:Activity(){
                 val line=box.put(panel(true))
                 val values=line.put(panel(),0)
                 values.put(label(names[i],15,center=false),h=24)
-                val value=values.put(label("",13,gray,center=false),h=23)
+                val ratio=values.put(panel(true),h=23)
+                val value=ratio.counterSlot(28,13,gray)
+                val goalText=ratio.put(label("",13,gray,center=false),0,-1,3)
                 line.put(label(symbols[i],21).apply{background=shape(tint(colors[i]),22)},38,38,3)
                 val progress=box.put(panel(true),gap=3)
-                val amount=progress.put(label("",12,colors[i]),68,20)
+                val balance=progress.put(panel(true),60,20)
+                val amount=balance.counterSlot(26,12,colors[i])
+                val state=balance.put(label("",12,colors[i],center=false),0,-1,3)
                 val meter=progress.put(Meter(this@MainActivity,colors[i]),0,7,5)
                 metrics.add{v->
-                    val goal=v[i+5]
-                    val delta=goal-v[i]
-                    value.display(fmt(v[i])+" از "+fmt(goal)+" گرم")
-                    amount.display(fmt(abs(delta))+if(delta<0)" گرم اضافه" else " گرم مانده")
-                    meter.fraction=v[i]/goal
+                    val used=v[i].roundToLong()
+                    val goal=v[i+5].roundToLong()
+                    value.display(fmt(used))
+                    goalText.display("از "+fmt(goal)+" گرم")
+                    amount.display(fmt(abs(goal-used)))
+                    state.display(if(used>goal)"اضافه" else "مانده")
+                    meter.fraction=v[i]/v[i+5]
                 }
                 box.feedback()
                 box.setOnClickListener{metric=i;nutrition=true;trends=false;render()}
             }
         }
         animateNutrition(this,s,g){v->
-            val delta=v[5]-v[0]
+            val used=v[0].roundToLong()
+            val goal=v[5].roundToLong()
+            val delta=goal-used
             left.display(fmt(abs(delta)))
             status.display(if(delta<0)"اضافه" else "باقی‌مانده")
-            consumed.display(fmt(v[0]))
-            target.display("از "+fmt(v[5])+" کالری")
+            consumed.display(fmt(used))
+            target.display("از "+fmt(goal)+" کالری")
             gauge.fraction=(v[0]/v[5]).coerceIn(0.0,1.0).toFloat()
             gauge.invalidate()
             metrics.forEach{it(v)}
@@ -655,61 +726,55 @@ class MainActivity:Activity(){
         val selected=day
         val manual=prefs.getInt("steps$selected",-1)
         val heading=steps.put(label("قدم‌ها   👟",16),h=29)
-        val total=steps.put(label("",14,colors[5]),h=30)
+        val stepStatus=steps.put(label("",14,colors[5]),h=30)
+        val reading=steps.put(panel(true),h=30).apply{visibility=View.GONE}
+        val stepValue=reading.counterSlot(40,14,colors[5])
+        reading.put(label("از "+fmt(g[5].roundToLong()),14,colors[5],center=false),0,-1,3)
+        val percentage=reading.put(label("",14,colors[5]),38,-1)
         val progress=steps.put(Meter(this@MainActivity,colors[5]),h=7,gap=6)
         fun showCount(auto:Long?,status:String){
             val saved=prefs.getLong("healthSteps$selected",-1)
             val n=auto?:saved.takeIf{it>=0}?:manual.toLong()
             heading.text=if(auto!=null)"قدم‌ها · خودکار" else if(saved>=0)"قدم‌ها · پشتیبان" else if(manual>=0)"قدم‌ها · دستی" else "قدم‌ها   👟"
+            stepStatus.visibility=if(n<0)View.VISIBLE else View.GONE
+            reading.visibility=if(n<0)View.GONE else View.VISIBLE
             if(n<0){
                 stepsCount.clear()
-                total.display(status)
+                stepStatus.display(status)
                 progress.fraction=0.0
             }else stepsCount.update(steps,doubleArrayOf(n.toDouble()),500){v->
                 val count=v[0].roundToLong()
-                total.display(fmt(count)+" از "+fmt(g[5])+"  ·  "+fmt(count*100.0/g[5])+"٪")
+                stepValue.display(fmt(count))
+                percentage.display(fmt((count*100.0/g[5]).roundToLong())+"٪")
                 progress.fraction=count/g[5]
             }
         }
         steps.setOnClickListener{connectSteps(manual)}
         if(canReadSteps())lastSteps?.takeIf{it.first==selected}?.let{showCount(it.second,"")}
-        updateSteps=refresh@{
+        updateSteps={
             val token=++stepsRequest
-            if(!canReadSteps()){showCount(null,"اتصال قدم‌شمار");return@refresh}
-            val manager=getSystemService(HealthConnectManager::class.java)
-            if(manager==null){showCount(null,"سرویس در دسترس نیست");return@refresh}
-            val zone=ZoneId.systemDefault()
-            val range=TimeInstantRangeFilter.Builder().setStartTime(selected.atTime(dayStart).atZone(zone).toInstant())
-                .setEndTime(selected.plusDays(1).atTime(dayStart).atZone(zone).toInstant()).build()
-            val type=StepsRecord.STEPS_COUNT_TOTAL
-            val request=AggregateRecordsRequest.Builder<Long>(range).addAggregationType(type).build()
-            try{
-                manager.aggregate(request,mainExecutor,object:OutcomeReceiver<AggregateRecordsResponse<Long>,HealthConnectException>{
-                    override fun onResult(result:AggregateRecordsResponse<Long>){
-                        if(token!=stepsRequest || isDestroyed || !canReadSteps())return
-                        val count=result.get(type)
-                        lastSteps=count?.let{selected to it}
-                        showCount(count,"داده‌ای ثبت نشده")
-                    }
-                    override fun onError(error:HealthConnectException){
-                        if(token==stepsRequest && !isDestroyed)showCount(null,"خطا در خواندن قدم‌ها")
-                    }
-                })
-            }catch(e:RuntimeException){showCount(null,"خطا در اتصال")}
+            readDaySteps(selected){count,status->
+                if(token!=stepsRequest || isDestroyed)return@readDaySteps
+                lastSteps=count?.let{selected to it}
+                showCount(count,status?:"داده‌ای ثبت نشده")
+                if(selected==trackingDay() && status==null)TodayWidget.stepsRead(this@MainActivity,selected,count)
+            }
         }
         updateSteps()
         val workout=activity.put(panel(c=Color.rgb(235,245,255),p=10),0,gap=10)
         workout.put(label("تمرین   🏋️",16),h=31)
         val book=workouts()
         val moves=book.active(day)?.on(day)
-        val workoutStatus=workout.put(label("",14,gray),h=41)
         if(moves.isNullOrEmpty()){
             exerciseCount.clear()
-            workoutStatus.text=if(moves==null)"بدون برنامه" else "روز استراحت"
+            workout.put(label(if(moves==null)"بدون برنامه" else "روز استراحت",14,gray),h=41)
         }else{
+            val summary=workout.put(panel(true),h=41).apply{gravity=Gravity.CENTER}
+            val completed=summary.counterSlot(20,14,gray)
+            summary.put(label("از "+fmt(moves.size)+" حرکت",14,gray,center=false),-2,-1,3)
             val done=book.logs.count{it.day==day}
             exerciseCount.update(workout,doubleArrayOf(done.toDouble()),500){v->
-                workoutStatus.display(fmt(v[0].roundToInt())+" از "+fmt(moves.size)+" حرکت")
+                completed.display(fmt(v[0].roundToInt()))
             }
         }
         steps.feedback()
@@ -775,42 +840,62 @@ class MainActivity:Activity(){
         val values=days.map{d->all.filter{it.reportDay==d}.takeIf{it.isNotEmpty()}?.sumOf{it.totals[i]}}
         val plot=chart.put(FrameLayout(this@MainActivity),h=164,gap=8)
         val columns=panel(true)
-        plot.addView(columns,FrameLayout.LayoutParams(-1,-1))
         val labels=mutableListOf<TextView>()
-        val bars=mutableListOf<View>()
         val full=dp(108).toFloat()
+        val heights=FloatArray(7)
+        val selectedIndex=days.indexOf(day)
+        val bars=object:View(this@MainActivity){
+            val density=resources.displayMetrics.density
+            val active=ChartBar(c,density)
+            val muted=ChartBar(c,density,muted=true)
+            val empty=Paint(Paint.ANTI_ALIAS_FLAG).apply{color=light}
+            val goal=Paint(Paint.ANTI_ALIAS_FLAG).apply{
+                color=c;strokeWidth=density
+                pathEffect=DashPathEffect(floatArrayOf(5*density,4*density),0f)
+            }
+            var goalHeight=0f
+            override fun onDraw(canvas:Canvas){
+                val base=height-dp(26).toFloat()
+                canvas.drawLine(0f,base-goalHeight,width.toFloat(),base-goalHeight,goal)
+                for(j in heights.indices){
+                    val column=columns.getChildAt(j)
+                    val x=(column.left+column.right)/2f
+                    val w=minOf(dp(28).toFloat(),column.width*.8f)
+                    val top=base-heights[j]
+                    if(values[j]==null && heights[j]<=dp(2)){
+                        canvas.drawRoundRect(x-w/2,top,x+w/2,base,density,density,empty)
+                    }else{
+                        val style=if(j==selectedIndex)active else muted
+                        style.draw(canvas,x,w,top,base)
+                    }
+                }
+            }
+        }
+        plot.addView(bars,FrameLayout.LayoutParams(-1,-1))
+        plot.addView(columns,FrameLayout.LayoutParams(-1,-1))
         days.forEachIndexed{j,d->
             val column=columns.put(panel(),0,-1)
             column.gravity=Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            labels.add(column.put(label("",12,if(day==d)c else gray),h=24))
-            bars.add(column.put(View(this@MainActivity).apply{
-                background=shape(if(values[j]==null)light else if(day==d)c else tint(c,95),9)
-                pivotY=full
-            },28,108))
+            labels.add(column.put(label("",12,if(day==d)c else gray).apply{
+                // Leave a gap in the goal line behind a value as it moves past the target.
+                background=android.graphics.drawable.InsetDrawable(shape(white,4),dp(2),dp(3),dp(2),dp(3))
+            },h=24))
+            column.put(Space(this@MainActivity),h=108)
             column.put(label(date(d,"EEEE"),11,if(day==d)c else ink),h=26)
             column.setOnClickListener{choose(d)}
         }
-        val goalLine=object:View(this@MainActivity){
-            var level=0f
-            val pen=Paint(1).apply{color=c;strokeWidth=dp(1).toFloat();pathEffect=DashPathEffect(floatArrayOf(14f,10f),0f)}
-            override fun onDraw(canvas:Canvas){
-                val y=height-dp(26)-level
-                canvas.drawLine(0f,y,width.toFloat(),y,pen)
-            }
-        }
-        plot.addView(goalLine,FrameLayout.LayoutParams(-1,-1))
         if(changedMetric || lastDay !in days)weekly.clear()
         val weekValues=DoubleArray(8){j->if(j==7)g[i] else values[j]?:0.0}
         weekly.update(plot,weekValues,500,DoubleArray(8).apply{this[7]=g[i]}){v->
             val top=v.maxOrNull()!!
-            for(j in bars.indices){
+            for(j in heights.indices){
                 val h=max(dp(2).toFloat(),full*(v[j]/top).toFloat())
-                bars[j].scaleY=h/full
+                heights[j]=h
                 labels[j].translationY=full-h
                 labels[j].display(if(values[j]==null && v[j]==0.0)"—" else fmt(v[j]))
             }
-            goalLine.level=full*(v[7]/top).toFloat()
-            goalLine.invalidate()
+            bars.goalHeight=full*(v[7]/top).toFloat()
+            bars.invalidate()
         }
         val summary=put(panel(true,tint(c),8),gap=12)
         val left=summary.put(panel(),0)
@@ -859,7 +944,7 @@ class MainActivity:Activity(){
                 setOnClickListener{message("برای حذف، سطل را نگه دارید")}
                 setOnLongClickListener{
                     if(db.writableDatabase.delete("meals","id=?",arrayOf(e.id.toString()))==1){
-                        render()
+                        dataChanged()
                         message(e.food.name+" حذف شد")
                     }
                     true
@@ -926,7 +1011,7 @@ class MainActivity:Activity(){
         put(action("ذخیره"){
             val n=input.value()
             if(n==null || n%1!=0.0)message("تعداد قدم را صحیح وارد کنید")
-            else{prefs.edit().putInt("steps$day",n.toInt()).apply();dialog.dismiss();render()}
+            else{prefs.edit().putInt("steps$day",n.toInt()).apply();dialog.dismiss();dataChanged()}
         },h=52,gap=12)
     }
     private fun snapshot(includeCatalog:Boolean=true):Snapshot{
@@ -1053,7 +1138,7 @@ class MainActivity:Activity(){
                                     runOnUiThread{
                                         if(!isDestroyed){
                                             busy.dismiss()
-                                            result.onSuccess{imported=items;render();message("بازیابی کامل شد")}
+                                            result.onSuccess{imported=items;lastSteps=null;dataChanged();message("بازیابی کامل شد")}
                                                 .onFailure{message("بازیابی انجام نشد")}
                                         }
                                     }
@@ -1106,7 +1191,7 @@ class MainActivity:Activity(){
             else{
                 val editor=prefs.edit()
                 values.forEachIndexed{i,v->editor.putFloat("g$i",v.toFloat())}
-                editor.apply();dialog.dismiss();render()
+                editor.apply();dialog.dismiss();dataChanged()
             }
         },h=52,gap=16)
         put(label("ورود فایل CSV ترازو",15,orange),h=52).setOnClickListener{
@@ -1249,14 +1334,16 @@ class MainActivity:Activity(){
         input.watch{refresh()}
     }
 
+    private var refreshFoodList:(()->Unit)?=null
     fun search(){
+        if(refreshFoodList!=null)return
         val pending=linkedMapOf<CatalogItem,Entry>()
         var reloadList:()->Unit={}
         sheet("ثبت غذا",fullScreen=true,headerActions={dialog->
             put(label("json",16,colors[1]),56,48).setOnClickListener{
                 mealText{
                     if(pending.isEmpty())dialog.dismiss() else reloadList()
-                    render()
+                    dataChanged()
                 }
             }
             put(label("+",26,orange).apply{contentDescription="غذای جدید"},48,48)
@@ -1272,7 +1359,6 @@ class MainActivity:Activity(){
             visibility=View.INVISIBLE
             setOnClickListener{query.text.clear()}
         },48,48)
-        val save=put(action("ثبت گروهی"){ },h=48)
         val viewport=ScrollView(this@MainActivity).apply{
             clipChildren=true
             clipToPadding=true
@@ -1281,6 +1367,7 @@ class MainActivity:Activity(){
         addView(viewport,LinearLayout.LayoutParams(-1,0,1f).apply{topMargin=dp(8)})
         val list=panel()
         viewport.addView(list)
+        val save=put(action("ثبت گروهی"){ },h=50,gap=8)
         val batch=Counters()
         fun summary(dragging:Boolean=false){
             save.isEnabled=pending.isNotEmpty() && pending.values.all{it.qty>0}
@@ -1298,7 +1385,7 @@ class MainActivity:Activity(){
         save.setOnClickListener{
             val time=LocalTime.now().toString().take(5)
             runCatching{db.saveAll(pending.values.map{it.copy(day=calendarDay(day,time),time=time)})}
-                .onSuccess{dialog.dismiss();render();message(fmt(pending.size)+" غذا ثبت شد")}
+                .onSuccess{dialog.dismiss();dataChanged();message(fmt(pending.size)+" غذا ثبت شد")}
                 .onFailure{message("ثبت انجام نشد. دوباره تلاش کنید")}
         }
         summary()
@@ -1436,7 +1523,11 @@ class MainActivity:Activity(){
             searchHandler.removeCallbacks(refreshTask)
             searchHandler.postDelayed(refreshTask,120)
         }
-        dialog.setOnDismissListener{searchHandler.removeCallbacks(refreshTask)}
+        refreshFoodList=reloadList
+        dialog.setOnDismissListener{
+            refreshFoodList=null
+            searchHandler.removeCallbacks(refreshTask)
+        }
         refresh()
         }
     }
@@ -1526,14 +1617,14 @@ class MainActivity:Activity(){
             if(n==null || !validPortion(n,bulk()))message(if(bulk())"مقدار باید بین ۱ و ۴۰۰ باشد" else "مقدار باید بین ۰٫۱ و ۱۰ باشد")
             else{
                 db.save(record.copy(qty=n))
-                dialog.dismiss();choose(record.reportDay);message("غذا ذخیره شد")
+                dialog.dismiss();day=record.reportDay;dataChanged();message("غذا ذخیره شد")
             }
         },h=54,gap=12)
         if(e.id>0)put(label("حذف از این روز",15,Color.RED),h=50).setOnClickListener{
             AlertDialog.Builder(this@MainActivity).setMessage("این وعده حذف شود؟").setNegativeButton("انصراف",null)
                 .setPositiveButton("حذف"){_,_->
                     db.writableDatabase.delete("meals","id=?",arrayOf(e.id.toString()))
-                    dialog.dismiss();render()
+                    dialog.dismiss();dataChanged()
                 }.show()
         }
     }
@@ -1544,7 +1635,7 @@ class StepPrivacy:Activity(){
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
         setContentView(TextView(this).apply{
-            text="حریم خصوصی قدم‌ها\n\nبرنامه با اجازهٔ شما مجموع قدم‌های روز انتخاب‌شده را از Health Connect برای نمایش در داشبورد می‌خواند. این داده به سرور ارسال نمی‌شود. دسترسی را می‌توانید در تنظیمات Health Connect لغو کنید."
+            text="حریم خصوصی قدم‌ها\n\nبرنامه با اجازهٔ شما مجموع قدم‌های روز انتخاب‌شده را از Health Connect برای نمایش در داشبورد و ویجت می‌خواند. اگر دسترسی پس‌زمینه را بدهید، هنگام بسته بودن برنامه هم قدم‌های امروز به‌روز می‌شوند. آخرین تعداد قدم برای ویجت روی گوشی ذخیره می‌شود. این داده به سرور ارسال نمی‌شود. دسترسی را می‌توانید در تنظیمات Health Connect لغو کنید."
             textSize=18f
             gravity=Gravity.CENTER
             setPadding(48,80,48,80)

@@ -42,4 +42,18 @@ fun main() {
     check(chartHeights(doubleArrayOf(42.5), true).single() == .5)
     check(chartHeights(doubleArrayOf(6.0, 12.0), false).contentEquals(doubleArrayOf(.5, 1.0)))
     check(chartHeights(doubleArrayOf(), true).isEmpty())
+
+    // A peak on the same day as a workout must clear the column, including the white rim.
+    for (density in listOf(1f, 2.75f, 4f)) {
+        for (width in listOf(18f, 24f, 32f, 48f, 90f)) {
+            val stride = width * density
+            val solo = TrendLayout(stride, density, false)
+            check(solo.lineOffset == 0f && solo.barOffset == 0f)
+            val mixed = TrendLayout(stride, density, true)
+            val radius = mixed.focusRadius * TrendLayout.RIM_SCALE
+            check(mixed.barOffset - mixed.barWidth/2 > -stride/2)
+            check(mixed.lineOffset + radius < stride/2)
+            check(mixed.barOffset + mixed.barWidth/2 < mixed.lineOffset - radius)
+        }
+    }
 }

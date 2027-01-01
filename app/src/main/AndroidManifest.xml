@@ -10,16 +10,38 @@
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/csv" />
-                <data android:mimeType="text/x-csv" />
-                <data android:mimeType="text/comma-separated-values" />
+                <category android:name="android.intent.category.OPENABLE" />
+                <!-- CSV can carry a charset or be advertised as a spreadsheet. -->
+                <data android:mimeType="text/*" />
+                <data android:mimeType="file/*" />
                 <data android:mimeType="application/csv" />
                 <data android:mimeType="application/x-csv" />
+                <data android:mimeType="application/comma-separated-values" />
+                <data android:mimeType="application/x-comma-separated-values" />
+                <data android:mimeType="application/excel" />
+                <data android:mimeType="application/x-excel" />
+                <data android:mimeType="application/msexcel" />
+                <data android:mimeType="application/x-msexcel" />
                 <data android:mimeType="application/vnd.ms-excel" />
-                <!-- Some file managers send CSV attachments with a generic type. -->
-                <data android:mimeType="text/plain" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
                 <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <!-- Some exporters supply only EXTRA_STREAM or ClipData with no MIME type. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.OPENABLE" />
+            </intent-filter>
+            <!-- An untyped URI in Intent.data needs its own scheme-only filter. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.OPENABLE" />
+                <data android:scheme="content" />
             </intent-filter>
         </activity>
         <receiver android:name=".TodayWidget" android:label="@string/widget_title" android:exported="false">

@@ -5,7 +5,7 @@ plugins {
 android {
     namespace = "com.healthypack"
     compileSdk = 35
-    defaultConfig { applicationId = "com.healthypack"; minSdk = 35; targetSdk = 35; versionCode = 18; versionName = "1.3.1" }
+    defaultConfig { applicationId = "com.healthypack"; minSdk = 35; targetSdk = 35; versionCode = 19; versionName = "1.3.2" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }

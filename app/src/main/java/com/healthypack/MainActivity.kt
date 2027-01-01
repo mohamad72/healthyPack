@@ -7,6 +7,7 @@ import android.os.OutcomeReceiver
 import android.content.*
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.text.*
 import android.view.*
@@ -147,13 +148,24 @@ class MainActivity:Activity(){
         }.start()
         state?.let{day=LocalDate.parse(it.getString("day"));training=it.getBoolean("training");nutrition=it.getBoolean("tab");metric=it.getInt("metric")}
         createShell()
-        if(!openWidget(intent))render()
+        if(!openWidget(intent)){
+            render()
+            if(state==null)receiveScale(intent)
+        }
         window.insetsController?.setSystemBarsAppearance(24,24)
     }
 
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent)
-        openWidget(intent)
+        if(!openWidget(intent))receiveScale(intent)
+    }
+
+    private fun receiveScale(source:Intent){
+        if(!source.isNewScaleShare())return
+        setIntent(Intent(this,MainActivity::class.java).setAction(Intent.ACTION_MAIN))
+        val uri=source.sharedScaleUri()
+        if(uri==null)message("یک فایل CSV ترازو را به اشتراک بگذارید.")
+        else importScaleFile(uri,shared=true)
     }
 
     private fun openWidget(source:Intent):Boolean{
@@ -822,8 +834,8 @@ class MainActivity:Activity(){
             val goal=col.put(label("",12,gray),h=22)
             val meter=col.put(Meter(this@MainActivity,colors[i]),h=6,gap=5)
             metrics.add{v->
-                amount.display(fmt(v[i]))
-                goal.display("از "+fmt(v[i+5]))
+                amount.display(fmt(v[i].roundToLong()))
+                goal.display("از "+fmt(v[i+5].roundToLong()))
                 meter.fraction=v[i]/v[i+5]
             }
             col.feedback()
@@ -892,7 +904,7 @@ class MainActivity:Activity(){
                 val h=max(dp(2).toFloat(),full*(v[j]/top).toFloat())
                 heights[j]=h
                 labels[j].translationY=full-h
-                labels[j].display(if(values[j]==null && v[j]==0.0)"—" else fmt(v[j]))
+                labels[j].display(if(values[j]==null && v[j]==0.0)"—" else fmt(v[j].roundToLong()))
             }
             bars.goalHeight=full*(v[7]/top).toFloat()
             bars.invalidate()
@@ -907,11 +919,13 @@ class MainActivity:Activity(){
         if(changedMetric)summary.enter(y=dp(6).toFloat())
         animateNutrition(this,s,g){v->
             metrics.forEach{it(v)}
-            val delta=v[i+5]-v[i]
+            val consumed=v[i].roundToLong()
+            val goal=v[i+5].roundToLong()
+            val delta=goal-consumed
             remaining.display(fmt(abs(delta))+unit)
             status.display(if(delta<0)"بیشتر از هدف" else "باقی‌مانده تا هدف")
-            total.display(fmt(v[i])+unit)
-            goalLabel.display("هدف "+fmt(v[i+5])+unit)
+            total.display(fmt(consumed)+unit)
+            goalLabel.display("هدف "+fmt(goal)+unit)
         }
         calendar()
         val list=put(card(),gap=5)
@@ -1223,13 +1237,26 @@ class MainActivity:Activity(){
             }.start()
             return
         }
-        if(requestCode!=11)return
+        if(requestCode==11)importScaleFile(uri)
+    }
+    private fun importScaleFile(uri:Uri,shared:Boolean=false){
         Thread{
-            val result=runCatching{contentResolver.openInputStream(uri)!!.bufferedReader().useLines{db.importScale(it)}}
+            val result=runCatching{
+                val stream=contentResolver.openInputStream(uri)?:throw java.io.IOException()
+                // Read an external sender's stream before taking the diary's write lock.
+                val input=if(shared)stream.use{readSharedScale(it)} else stream
+                input.bufferedReader().useLines{db.importScale(it)}
+            }
             runOnUiThread{
-                if(!isDestroyed){
+                if(!isDestroyed && !isFinishing){
                     result.onSuccess{message(fmt(it)+" اندازه‌گیری خوانده شد");render()}
-                        .onFailure{message("فایل ترازو خوانده نشد. قالب تاریخ، وزن و درصد چربی را بررسی کنید.")}
+                        .onFailure{
+                            message(when(it){
+                                is SharedScaleTooLarge -> "فایل‌های بزرگ‌تر از ۸ مگابایت را از تنظیمات وارد کنید."
+                                is SecurityException, is java.io.IOException -> "فایل در دسترس نیست. آن را از تنظیمات وارد کنید."
+                                else -> "فایل ترازو خوانده نشد. قالب تاریخ، وزن و درصد چربی را بررسی کنید."
+                            })
+                        }
                 }
             }
         }.start()
